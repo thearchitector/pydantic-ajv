@@ -194,6 +194,13 @@ class RuleModel(Reference[Any]):
         )
         return Rule(Membership(self, operand))
 
+    @definition("Membership requires an array of primitive elements")
+    def contains(
+        self,
+        value: "Annotated[object, ValidateAs(InstanceOf[RuleModel] | JsonLiteral, lambda value: value)]",
+    ) -> Rule:
+        return Rule(Membership(_operand(value), self))
+
     def every(self, check: "Callable[[RuleModel], Rule]") -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""
         result = check(RuleModel._new(self._shape.item()))

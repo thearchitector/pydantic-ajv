@@ -61,6 +61,7 @@ In a rule method, `x` refers to the model's fields:
 | Numeric ordering | `<`, `<=`, `>`, `>=`   | `x.low <= x.high`                         |
 | Fixed membership | `.in_(list_or_tuple)`  | `x.status.in_(["draft", "published"])`    |
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
+| Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
 | Nested field     | `.field`               | `x.address.country == "US"`               |
