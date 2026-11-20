@@ -74,6 +74,7 @@ __all__ = [
     "is_model",
     "lookup",
     "require_shape",
+    "scalar_operand",
     "uniqueness_inputs",
 ]
 
@@ -863,12 +864,10 @@ def primitive_array_operand[T](operand: Operand[T]) -> Operand[T]:
     return operand
 
 
-type ScalarOperand = Annotated[
-    InstanceOf[Reference[Primitive]] | InstanceOf[LiteralValue[Primitive]],
-    AfterValidator(
-        OperandShape(SCALARS, "Comparison operands must be JSON primitives")
-    ),
-]
+type ScalarOperand = (
+    InstanceOf[Reference[Primitive]] | InstanceOf[LiteralValue[Primitive]]
+)
+scalar_operand = OperandShape(SCALARS, "Comparison operands must be JSON primitives")
 type MembershipSubject = Annotated[
     InstanceOf[Reference[Primitive]] | InstanceOf[LiteralValue[Primitive]],
     AfterValidator(

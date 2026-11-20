@@ -33,6 +33,7 @@ from .references import (
     SchemaScope,
     conjunction,
     lookup,
+    scalar_operand,
     uniqueness_inputs,
 )
 from .validation import definition
@@ -380,7 +381,10 @@ def comparison_operands[T](
 def equality_inputs(
     operator: EqualityOperator, left: ScalarOperand, right: ScalarOperand
 ) -> None:
-    pass
+    # Any value can be null, so a model or array compares with None.
+    if not any(isinstance(o, LiteralValue) and o.value is None for o in (left, right)):
+        scalar_operand(left)
+        scalar_operand(right)
 
 
 @definition("Numeric comparisons require numeric operands; narrow unions with .when()")

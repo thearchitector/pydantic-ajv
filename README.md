@@ -71,7 +71,8 @@ In a rule method, `x` refers to the model's fields:
 | Unique property  | `.unique_by("field")`  | `x.items.unique_by("sku")`                |
 
 Equality and membership accept JSON primitives: strings, numbers, booleans, and
-`None`. Ordering accepts numbers. Parenthesize comparisons when combining rules;
+`None`. Models, dictionaries, and arrays compare only with `None`, as in
+`x.address != None`. Ordering accepts numbers. Parenthesize comparisons when combining rules;
 use `&` and `|`, not Python `and`, `or`, or chained comparisons.
 
 ## Compare fields and compose rules
