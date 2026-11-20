@@ -1,5 +1,6 @@
 """Model-shaped symbolic authoring with eager operator type checks."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar
 
@@ -9,6 +10,7 @@ from pydantic.json_schema import JsonSchemaValue
 from .nodes import (
     Equality,
     EqualityOperator,
+    Every,
     Logical,
     LogicalOperator,
     Membership,
@@ -191,6 +193,13 @@ class RuleModel(Reference[Any]):
             else LiteralValue(tuple(collection))
         )
         return Rule(Membership(self, operand))
+
+    def every(self, check: "Callable[[RuleModel], Rule]") -> Rule:
+        """A rule that ``check`` returns for each item, which it receives as its root."""
+        result = check(RuleModel._new(self._shape.item()))
+        if not isinstance(result, Rule):
+            raise RuleDefinitionError("every requires a function that returns a Rule")
+        return Rule(Every(self, result.node))
 
     @definition("unique_by requires a string property name")
     def unique_by(self, property_name: PropertyName) -> Rule:

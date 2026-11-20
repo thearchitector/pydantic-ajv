@@ -37,6 +37,10 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             lambda x: x.value.in_(x.untyped),
             "Array operations require a declared item type",
         ),
+        (lambda x: x.value.every(lambda v: v > 0), "every requires an array"),
+        (lambda x: x.optional.every(lambda v: v > 0), "every requires an array"),
+        (lambda x: x.pair.every(lambda v: v > 0), "every requires one item type"),
+        (lambda x: x.values.every(lambda v: v), "every requires a function"),
     ],
     ids=[
         "array_subject",
@@ -45,6 +49,10 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "nested_literal",
         "nested_reference",
         "untyped_reference",
+        "every_scalar",
+        "every_nullable",
+        "every_fixed_tuple",
+        "every_non_rule",
     ],
 )
 def test_invalid_operand_shapes(
@@ -57,6 +65,8 @@ def test_invalid_operand_shapes(
             values: list[int]
             nested: list[list[int]]
             untyped: list
+            optional: list[int] | None
+            pair: tuple[int, int]
 
             @rule
             @classmethod
@@ -278,6 +288,48 @@ def test_unique_by_union_tag() -> None:
     )
     then = rule_annotations(Items, "kinds")["then"]
     assert then["properties"]["items"]["uniqueItemProperties"] == ["itemKind"]
+
+
+def test_every() -> None:
+    class Range(BaseModel):
+        low: int
+        high: int = 10
+
+    class Ranges(BaseModel):
+        ranges: list[Range] = []
+        tags: list[str] | None = None
+        counts: list[int] = [0]
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.ranges.every(lambda r: r.low < r.high)
+
+        @rule
+        @classmethod
+        def named(cls, x: RuleModel) -> Rule:
+            return x.tags.when(list).every(lambda tag: tag != "")
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.counts.every(lambda count: count > 0)
+
+    assert_native(
+        Ranges,
+        [
+            {"counts": [1], "ranges": [{"low": 1, "high": 2}, {"low": 3}]},
+            {"counts": [1], "ranges": [{"low": 1, "high": 2}, {"low": 3, "high": 3}]},
+            {"counts": [1], "ranges": [{"low": 11}]},
+            {"counts": [1], "tags": ["a", ""]},
+            {"counts": [1], "tags": None},
+            {"counts": []},
+            {},
+        ],
+        [True, False, False, False, True, True, False],
+    )
+    then = rule_annotations(Ranges, "named")["then"]
+    assert then["properties"]["tags"]["items"]["then"] == {"not": {"const": ""}}
 
 
 def test_root_model() -> None:

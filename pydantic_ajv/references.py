@@ -220,6 +220,23 @@ class TypeShape:
             items.extend(TypeShape(arg) for arg in args if arg is not Ellipsis)
         return tuple(items)
 
+    def item(self) -> "TypeShape":
+        """The one item type of an array whose items all share it."""
+        require_shape(
+            self,
+            frozenset({JsonKind.ARRAY}),
+            "every requires an array; narrow nullable arrays with .when()",
+        )
+        items = self.array_items()
+        fixed = any(
+            get_origin(TypeShape(alternative).annotation) is tuple
+            and get_args(TypeShape(alternative).annotation)[-1] is not Ellipsis
+            for alternative in self.alternatives
+        )
+        if fixed or len(items) != 1:
+            raise RuleDefinitionError("every requires one item type for every item")
+        return items[0]
+
 
 @dataclass(frozen=True, slots=True)
 class ContainerStep:
@@ -472,7 +489,8 @@ class SchemaScope:
                 result.extend(self.alternatives(alternative))
         return result
 
-    def verify(self, steps: tuple[Step, ...], path: Path) -> None:
+    def verify(self, steps: tuple[Step, ...], path: Path) -> list[Schema]:
+        """The emitted schemas at a path, which must exist."""
         nodes: list[Schema] = [self.schema]
         for step, key in zip(steps, path, strict=True):
             children: list[Schema] = []
@@ -494,6 +512,18 @@ class SchemaScope:
                     f"Referenced field {step.key!r} is omitted from the emitted schema"
                 )
             nodes = children
+        return nodes
+
+    def items(self, nodes: list[Schema]) -> JsonSchemaValue:
+        """The emitted item schemas of the arrays among nodes."""
+        return {
+            "anyOf": [
+                alternative["items"]
+                for node in nodes
+                for alternative in self.alternatives(node)
+                if "items" in alternative
+            ]
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,11 +637,16 @@ class Reference[T]:
         return cast(T | PydanticUndefinedType, lookup(instance, self._path))
 
     def _data(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Data:
+        return self._located(handler, schema)[0]
+
+    def _located(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> tuple[Data, list[Schema]]:
+        """This reference's emitted location and the schemas there."""
         keys = [(step, step.exported_key(handler)) for step in self._steps]
         emitted_steps = tuple(step for step, key in keys if key is not None)
         path = tuple(key for _, key in keys if key is not None)
-        SchemaScope(handler, schema).verify(emitted_steps, path)
-        return Data(path)
+        return Data(path), SchemaScope(handler, schema).verify(emitted_steps, path)
 
     def _condition(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
