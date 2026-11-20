@@ -368,6 +368,36 @@ def test_null_objects_and_arrays() -> None:
     assert then["properties"]["lookup"] == {"not": {"const": None}}
 
 
+def test_contains() -> None:
+    class Listing(BaseModel):
+        columns: list[str] = ["status"]
+        tags: list[str | None]
+        primary: str | None = None
+
+        @rule
+        @classmethod
+        def has_status(cls, x: RuleModel) -> Rule:
+            return x.columns.contains("status")
+
+        @rule
+        @classmethod
+        def tagged(cls, x: RuleModel) -> Rule:
+            return x.tags.contains(None) | x.tags.contains(x.primary)
+
+    assert_native(
+        Listing,
+        [
+            {"tags": [None]},
+            {"tags": ["a"], "primary": "a"},
+            {"tags": ["a"]},
+            {"tags": [None], "columns": ["id"]},
+        ],
+        [True, True, False, False],
+    )
+    then = rule_annotations(Listing, "has_status")["then"]
+    assert then["properties"]["columns"]["contains"] == {"const": "status"}
+
+
 def test_root_model() -> None:
     class Increasing(RootModel[list[int]]):
         @rule
