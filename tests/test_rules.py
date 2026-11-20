@@ -332,6 +332,42 @@ def test_every() -> None:
     assert then["properties"]["tags"]["items"]["then"] == {"not": {"const": ""}}
 
 
+def test_null_objects_and_arrays() -> None:
+    class Lookup(BaseModel):
+        options: list[str]
+
+    class Categorical(BaseModel):
+        lookup: Lookup | None = None
+        preset: str | None = None
+        colors: list[str] | None = None
+
+        @rule
+        @classmethod
+        def one_source(cls, x: RuleModel) -> Rule:
+            either = (x.lookup != None) | (x.preset != None)
+            return either & ((x.lookup == None) | (x.preset == None))
+
+        @rule
+        @classmethod
+        def colors_need_lookup(cls, x: RuleModel) -> Rule:
+            return (x.colors == None) | (x.lookup != None)
+
+    assert_native(
+        Categorical,
+        [
+            {"lookup": {"options": ["a"]}},
+            {"preset": "states"},
+            {},
+            {"lookup": {"options": []}, "preset": "states"},
+            {"preset": "states", "colors": ["red"]},
+        ],
+        [True, True, False, False, False],
+    )
+    needs_lookup = rule_annotations(Categorical, "colors_need_lookup")["anyOf"][1]
+    then = needs_lookup["allOf"][0]["then"]
+    assert then["properties"]["lookup"] == {"not": {"const": None}}
+
+
 def test_root_model() -> None:
     class Increasing(RootModel[list[int]]):
         @rule
