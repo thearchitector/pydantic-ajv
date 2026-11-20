@@ -455,6 +455,26 @@ Use the 2020-12 entry point with
 [`$data: true`](https://ajv.js.org/guide/combining-schemas.html#data-reference)
 and [`strict: false`](https://ajv.js.org/strict-mode.html).
 
+Rules that compare two fields use `$data`. For an Ajv without `$data`, export with
+`NoDataJsonSchema`, which fails for any rule that would need it:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import NoDataJsonSchema, Rule, RuleModel, rule
+
+
+class Limit(BaseModel):
+    value: int
+
+    @rule
+    @classmethod
+    def positive(cls, x: RuleModel) -> Rule:
+        return x.value > 0
+
+
+schema = Limit.model_json_schema(schema_generator=NoDataJsonSchema)
+```
+
 ## License
 
 [BSD 3-Clause Clear](LICENSE).
