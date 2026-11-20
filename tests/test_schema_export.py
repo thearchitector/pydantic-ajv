@@ -191,6 +191,22 @@ def test_fixed_array_indexes() -> None:
     assert Increasing.model_json_schema() == reference("array_indexes.json")
 
 
+def test_every_item() -> None:
+    class Range(BaseModel):
+        low: int
+        high: int = 10
+
+    class Ranges(BaseModel):
+        ranges: list[Range] = [Range(low=11)]
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.ranges.every(lambda r: r.low < r.high)
+
+    assert Ranges.model_json_schema() == reference("every.json")
+
+
 def test_unique_properties_with_aliases() -> None:
     class Item(BaseModel):
         id: str = Field(alias="itemId")

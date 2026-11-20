@@ -35,6 +35,10 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   when `kind` is `number`. A number child that omits `value` holds the default
   -1, so that case always fails. The text branch stays unaffected, and the
   original discriminator mapping remains an annotation.
+- `every.json` applies an item rule under `items`, where each item is the root
+  of its own predicates: `1/high` is the same item's `high`, and an item that
+  omits `high` is checked with its default, 10. The default `ranges` holds an
+  item with `low` 11, so omitting `ranges` always fails.
 - Independent rules remain separate required checks, never alternative branches.
 - Annotations are explicit output contracts, including cleaned documentation,
   omitted error messages, empty overrides, and literal escaped interpolation text.

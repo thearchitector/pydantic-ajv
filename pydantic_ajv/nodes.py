@@ -30,6 +30,7 @@ from .references import (
     RuleDefinitionError,
     ScalarOperand,
     Schema,
+    SchemaScope,
     conjunction,
     lookup,
     uniqueness_inputs,
@@ -417,6 +418,50 @@ class Logical(Node):
                 self.right.dump(handler, schema),
             ]
         }
+
+
+@dataclass(frozen=True, slots=True)
+class Every(Node):
+    """A node, built from an item reference, that holds for every item of an array."""
+
+    collection: Reference[PrimitiveArray | ObjectCollection]
+    node: Node
+
+    def __post_init__(self) -> None:
+        every_inputs(self.collection, self.node)
+
+    def holds(self, items: PrimitiveArray | ObjectCollection) -> bool:
+        # The item node reads each item as its root, whatever its type.
+        return all(self.node.resolve(cast(BaseModel, item)) for item in items)
+
+    def resolve(self, instance: BaseModel) -> bool:
+        items = self.collection._resolve(instance)
+        return isinstance(items, PydanticUndefinedType) or self.holds(items)
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue:
+        data, nodes = self.collection._located(handler, schema)
+        item = self.node.dump(handler, SchemaScope(handler, schema).items(nodes))
+        branches: list[JsonSchemaValue] = [
+            {
+                "if": self.collection._condition(handler, schema),
+                "then": data.constrain({"type": "array", "items": item}),
+            }
+        ]
+        branches.extend(
+            {"if": case.condition, "then": False}
+            for case in self.collection._defaults(handler, schema)
+            if not self.holds(case.value)
+        )
+        return branches[0] if len(branches) == 1 else {"allOf": branches}
+
+
+@definition("every requires an array reference and a node")
+def every_inputs(
+    collection: InstanceOf[Reference[object]], node: InstanceOf[Node]
+) -> None:
+    collection._shape.item()
 
 
 @definition("Logical operations require an operator and two nodes")

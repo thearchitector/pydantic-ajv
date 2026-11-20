@@ -12,6 +12,7 @@ It supports:
 - checking membership in a fixed set or another field's values
 - combining rules with AND and OR at any depth
 - accessing nested models, dictionary keys, and array items
+- checking every item of an array
 - applying rules to selected types and discriminated union variants
 - requiring unique properties across a collection of objects
 - custom validation messages, rule IDs, and descriptions
@@ -66,6 +67,7 @@ In a rule method, `x` refers to the model's fields:
 | Dictionary key   | `["key"]`              | `x.prices["sale"] <= x.prices["regular"]` |
 | Array item       | `[index]`              | `x.values[0] < x.values[1]`               |
 | Type condition   | `.when(type_or_union)` | `x.value.when(int \| float) > 0`          |
+| Every item       | `.every(function)`     | `x.items.every(lambda i: i.quantity > 0)` |
 | Unique property  | `.unique_by("field")`  | `x.items.unique_by("sku")`                |
 
 Equality and membership accept JSON primitives: strings, numbers, booleans, and
@@ -210,6 +212,43 @@ Order(fulfillment=Pickup(kind="pickup", store="downtown"))
 For nullable models or containers, select the non-null type before traversing:
 `x.budget.when(Budget).limit > 0` or `x.costs.when(dict)["total"] > 0`.
 Use runtime types such as `dict` as targets.
+
+## Check every item
+
+Use `.every()` with a function that receives one item and returns a rule for
+it. The rule holds when it holds for every item:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import Rule, RuleModel, rule
+
+
+class Range(BaseModel):
+    low: int
+    high: int = 10
+
+
+class Schedule(BaseModel):
+    ranges: list[Range]
+    labels: list[str] | None = None
+
+    @rule(error="Each range must be ordered")
+    @classmethod
+    def ordered(cls, x: RuleModel) -> Rule:
+        return x.ranges.every(lambda r: r.low < r.high)
+
+    @rule(error="Labels must not be empty")
+    @classmethod
+    def labelled(cls, x: RuleModel) -> Rule:
+        return x.labels.when(list).every(lambda label: label != "")
+
+
+Schedule(ranges=[Range(low=1, high=2), Range(low=3)], labels=["morning"])
+```
+
+Inside the function, reference only the item: the item is the rule's root, so
+its own defaults apply and its fields compare with each other. Narrow nullable
+arrays with `.when(list)`. Fixed-length tuples aren't supported.
 
 ## Require unique object properties
 
