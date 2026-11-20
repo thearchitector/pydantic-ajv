@@ -19,7 +19,7 @@ from pydantic import (
 )
 from pydantic.json_schema import JsonSchemaValue
 
-from pydantic_ajv import Rule, RuleModel, rule
+from pydantic_ajv import NoDataJsonSchema, Rule, RuleDefinitionError, RuleModel, rule
 
 
 def reference(filename: str, case: str | None = None) -> JsonSchemaValue:
@@ -205,6 +205,36 @@ def test_every_item() -> None:
             return x.ranges.every(lambda r: r.low < r.high)
 
     assert Ranges.model_json_schema() == reference("every.json")
+
+
+def test_no_data_export() -> None:
+    class Positive(BaseModel):
+        low: int
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.low > 0
+
+    class Ordered(BaseModel):
+        low: int
+        high: int
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.low < x.high
+
+    class Parent(BaseModel):
+        child: Ordered
+
+    assert (
+        Positive.model_json_schema(schema_generator=NoDataJsonSchema)
+        == Positive.model_json_schema()
+    )
+    for model in (Ordered, Parent):
+        with pytest.raises(RuleDefinitionError, match=r"'ordered' compares fields"):
+            model.model_json_schema(schema_generator=NoDataJsonSchema)
 
 
 def test_unique_properties_with_aliases() -> None:

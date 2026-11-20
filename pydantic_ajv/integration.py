@@ -10,7 +10,7 @@ from pydantic._internal._decorators import (
     ModelValidatorDecoratorInfo,
     PydanticDescriptorProxy,
 )
-from pydantic.json_schema import JsonSchemaValue
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import CoreSchema, PydanticCustomError
 
 from .expressions import Rule, RuleModel
@@ -66,6 +66,16 @@ class ModelNamespace(Protocol):
     ]
 
 
+class NoDataJsonSchema(GenerateJsonSchema):
+    """Exports rules for an Ajv without ``$data``, failing for rules that need it."""
+
+
+def references_data(schema: object) -> bool:
+    if isinstance(schema, dict):
+        return "$data" in schema or any(map(references_data, schema.values()))
+    return isinstance(schema, list) and any(map(references_data, schema))
+
+
 @dataclass
 class ModelState:
     installed: bool = False
@@ -99,8 +109,14 @@ class ModelState:
         assert self.rules is not None, (
             "Model rules must be built by the completion hook"
         )
+        generator = getattr(handler, "generate_json_schema", None)
         for rule in self.rules.values():
             fragment = rule.dump(handler, schema)
+            if isinstance(generator, NoDataJsonSchema) and references_data(fragment):
+                raise RuleDefinitionError(
+                    f"Rule {rule.id!r} compares fields with $data, which"
+                    " NoDataJsonSchema exports without"
+                )
             # Cooperative inherited hooks may have already attached this fragment.
             existing = schema.setdefault("allOf", [])
             if fragment not in existing:
