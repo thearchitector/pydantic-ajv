@@ -1,17 +1,31 @@
 """Typed model references, structural traversal, and local narrowing guards."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import reduce
 from operator import or_
-from types import UnionType
-from typing import Annotated, Any, Literal, TypeGuard, Union, cast, get_args, get_origin
+from types import MappingProxyType, UnionType
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    Protocol,
+    TypeGuard,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    runtime_checkable,
+)
 
 from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    Field,
     GetJsonSchemaHandler,
     InstanceOf,
     ValidateAs,
@@ -47,6 +61,7 @@ __all__ = [
     "ContainerStep",
     "Data",
     "Default",
+    "Each",
     "JsonKind",
     "LiteralCollection",
     "LiteralValue",
@@ -66,14 +81,19 @@ __all__ = [
     "ScalarOperand",
     "Schema",
     "SchemaScope",
+    "Scope",
     "Step",
     "TypeShape",
+    "UnboundReference",
     "absent",
     "at",
+    "bound",
     "conjunction",
+    "entered",
     "is_model",
     "lookup",
     "require_shape",
+    "scalar_operand",
     "uniqueness_inputs",
 ]
 
@@ -166,6 +186,12 @@ class TypeShape:
                     )
         return frozenset(kinds)
 
+    def declared(self) -> object:
+        """The annotation, with the discriminator it was declared with."""
+        if self.discriminator is None:
+            return self.annotation
+        return Annotated[self.annotation, Field(discriminator=self.discriminator)]
+
     def concrete(self) -> object:
         if len(self.alternatives) != 1:
             raise RuleDefinitionError("Union traversal requires narrowing with .when()")
@@ -219,6 +245,34 @@ class TypeShape:
                 )
             items.extend(TypeShape(arg) for arg in args if arg is not Ellipsis)
         return tuple(items)
+
+    def keys(self) -> TypeShape:
+        """The key type of a dictionary."""
+        annotation = self.concrete()
+        if get_origin(annotation) not in (dict, Mapping):
+            raise RuleDefinitionError(
+                "keys requires a typed dictionary; narrow unions with .when()"
+            )
+        return TypeShape(get_args(annotation)[0])
+
+    def item(self) -> TypeShape:
+        """The one item type of an array whose items all share it."""
+        require_shape(
+            self,
+            frozenset({JsonKind.ARRAY}),
+            "Item rules and values require an array; narrow nullable arrays with .when()",
+        )
+        items = self.array_items()
+        fixed = any(
+            get_origin(TypeShape(alternative).annotation) is tuple
+            and get_args(TypeShape(alternative).annotation)[-1] is not Ellipsis
+            for alternative in self.alternatives
+        )
+        if fixed or len(items) != 1:
+            raise RuleDefinitionError(
+                "Item rules and values require one item type for every item"
+            )
+        return items[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +368,18 @@ class ModelStep:
         return tuple(
             sorted(paths, key=lambda path: [(type(k) is int, str(k)) for k in path])
         )
+
+
+@dataclass(frozen=True, slots=True)
+class TagStep(ContainerStep):
+    """A tagged union's tag, which every alternative has under one alias."""
+
+    member: ModelStep
+
+    def exported_key(self, handler: GetJsonSchemaHandler) -> str | int:
+        key = self.member.exported_key(handler)
+        assert key is not None
+        return key
 
 
 def field_validator(model: type[BaseModel], key: str) -> SchemaValidator | None:
@@ -455,6 +521,52 @@ class Data:
         return {"$data": str(len(subject.path)) + ("/" + pointer if self.path else "")}
 
 
+class Scope:
+    """The root of references to one array item, or None for the model itself."""
+
+
+class UnboundReference(RuleDefinitionError):
+    """An outer value that isn't known, such as when checking a default."""
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    """A scope being exported, and how many JSON keys its items are below the root."""
+
+    scope: Scope | None
+    schema: JsonSchemaValue
+    depth: int
+
+
+# Nested scopes, outermost first: their values in resolve, and their schemas in dump.
+INSTANCES: ContextVar[Mapping[Scope | None, Any]] = ContextVar(
+    "instances", default=MappingProxyType({})
+)
+FRAMES: ContextVar[tuple[Frame, ...]] = ContextVar("frames", default=())
+
+
+@contextmanager
+def assigned[T](variable: ContextVar[T], value: T) -> Iterator[None]:
+    token = variable.set(value)
+    try:
+        yield
+    finally:
+        variable.reset(token)
+
+
+def bound(scope: Scope | None, value: object) -> AbstractContextManager[None]:
+    return assigned(INSTANCES, {**INSTANCES.get(), scope: value})
+
+
+def entered(
+    scope: Scope | None, item: JsonSchemaValue, schema: JsonSchemaValue, path: Path
+) -> AbstractContextManager[None]:
+    """Export an item found one key below a path in the current scope's schema."""
+    frames = FRAMES.get() or (Frame(None, schema, 0),)
+    depth = frames[-1].depth + len(path) + 1
+    return assigned(FRAMES, (*frames, Frame(scope, item, depth)))
+
+
 class SchemaScope:
     """Checks emitted field availability without mutating the base schema."""
 
@@ -472,7 +584,8 @@ class SchemaScope:
                 result.extend(self.alternatives(alternative))
         return result
 
-    def verify(self, steps: tuple[Step, ...], path: Path) -> None:
+    def verify(self, steps: tuple[Step, ...], path: Path) -> list[Schema]:
+        """The emitted schemas at a path, which must exist."""
         nodes: list[Schema] = [self.schema]
         for step, key in zip(steps, path, strict=True):
             children: list[Schema] = []
@@ -494,6 +607,18 @@ class SchemaScope:
                     f"Referenced field {step.key!r} is omitted from the emitted schema"
                 )
             nodes = children
+        return nodes
+
+    def items(self, nodes: list[Schema]) -> JsonSchemaValue:
+        """The emitted item schemas of the arrays among nodes."""
+        return {
+            "anyOf": [
+                alternative["items"]
+                for node in nodes
+                for alternative in self.alternatives(node)
+                if "items" in alternative
+            ]
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -548,6 +673,61 @@ class Narrowing:
         return alternatives[0] if len(alternatives) == 1 else {"anyOf": alternatives}
 
 
+@runtime_checkable
+class Check(Protocol):
+    """What a node does for the references it is built from."""
+
+    def resolve(self, instance: BaseModel) -> bool: ...
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue: ...
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Each:
+    """A value of every array item that has one, flattening values that are arrays."""
+
+    collection: Reference[Any]
+    value: Reference[Any]
+    where: Check | None = None
+
+    @property
+    def shape(self) -> TypeShape:
+        return TypeShape(list[self.item_shape.declared()])  # type: ignore[misc]
+
+    @property
+    def item_shape(self) -> TypeShape:
+        shape = self.value._shape
+        return shape.item() if shape.kinds == {JsonKind.ARRAY} else shape
+
+    def gather(self, items: Collection[Any]) -> list[Any]:
+        values: list[Any] = []
+        for item in items:
+            with bound(self.value._scope, item):
+                if self.where is not None and not self.where.resolve(item):
+                    continue
+                value = self.value._resolve(item)
+            if isinstance(value, PydanticUndefinedType):
+                continue
+            if self.value._shape.kinds == {JsonKind.ARRAY}:
+                values.extend(value)
+            else:
+                values.append(value)
+        return values
+
+    def dump(
+        self,
+        handler: GetJsonSchemaHandler,
+        item: JsonSchemaValue,
+        outer: tuple[Each, ...],
+    ) -> JsonSchemaValue:
+        return {
+            "value": self.value._source(handler, item, outer),
+            **({} if self.where is None else {"where": self.where.dump(handler, item)}),
+        }
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Reference[T]:
     """A reference already carrying its model fields, types, and local guards."""
@@ -555,6 +735,8 @@ class Reference[T]:
     _shape: TypeShape
     _steps: tuple[Step, ...] = ()
     _guards: tuple[Narrowing, ...] = ()
+    _each: Each | None = None
+    _scope: Scope | None = None
 
     def __post_init__(self) -> None:
         reference_metadata(self._shape, self._steps, self._guards)
@@ -564,6 +746,16 @@ class Reference[T]:
         return tuple(step.key for step in self._steps)
 
     def _child(self, key: str | int) -> tuple[TypeShape, tuple[Step, ...]]:
+        models = [TypeShape(a).annotation for a in self._shape.alternatives]
+        if key == self._shape.discriminator and len(models) > 1:
+            members = [
+                ModelStep(key, model, model.model_fields[key])
+                for model in models
+                if is_model(model)
+            ]
+            if len(members) == len(models):
+                shape = TypeShape(reduce(or_, (m.field.annotation for m in members)))
+                return shape, (*self._steps, TagStep(key, members[0]))
         annotation = self._shape.concrete()
         if is_model(annotation):
             if not isinstance(key, str) or key not in annotation.model_fields:
@@ -601,17 +793,42 @@ class Reference[T]:
         return shape, (*self._steps, step)
 
     def _resolve(self, instance: BaseModel) -> T | PydanticUndefinedType:
+        if self._each is not None:
+            items = self._each.collection._resolve(instance)
+            # Gathered values are a list, the shape such a reference declares.
+            return (
+                items
+                if isinstance(items, PydanticUndefinedType)
+                else cast(T, self._each.gather(items))
+            )
+        instances = INSTANCES.get()
+        if instances:
+            if self._scope not in instances:
+                raise UnboundReference("An outer value is only known in a whole rule")
+            instance = instances[self._scope]
         if not all(guard.matches(instance) for guard in self._guards):
             return MISSING
         # Model lookup is dynamic; construction has checked the declared shape.
         return cast(T | PydanticUndefinedType, lookup(instance, self._path))
 
     def _data(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Data:
+        return self._located(handler, schema)[0]
+
+    def _located(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> tuple[Data, list[Schema]]:
+        """This reference's emitted location and the schemas there."""
+        if self._each is not None:
+            raise RuleDefinitionError("Gathered values have no single location")
+        frames = FRAMES.get()
+        if self._scope is not (frames[-1].scope if frames else None):
+            raise RuleDefinitionError(
+                "Only in_, contains, and disjoint can use a value from outside the item"
+            )
         keys = [(step, step.exported_key(handler)) for step in self._steps]
         emitted_steps = tuple(step for step, key in keys if key is not None)
         path = tuple(key for _, key in keys if key is not None)
-        SchemaScope(handler, schema).verify(emitted_steps, path)
-        return Data(path)
+        return Data(path), SchemaScope(handler, schema).verify(emitted_steps, path)
 
     def _condition(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
@@ -671,6 +888,45 @@ class Reference[T]:
         # As in _resolve, the default's type is dynamic but matches the declared shape.
         return Default(conjunction(conditions), cast(T, value))
 
+    def _source(
+        self,
+        handler: GetJsonSchemaHandler,
+        schema: JsonSchemaValue,
+        outer: tuple[Each, ...] = (),
+    ) -> list[JsonSchemaValue]:
+        """Where a keyword reads this value: the first case whose ``if`` holds.
+
+        Each of ``outer`` gathers from the values read before it.
+        """
+        if self._each is not None:
+            return self._each.collection._source(handler, schema, (self._each, *outer))
+        frames = FRAMES.get()
+        for index, frame in enumerate(frames[:-1]):
+            if frame.scope is self._scope:
+                with assigned(FRAMES, frames[: index + 1]):
+                    cases = self._source(handler, frame.schema, outer)
+                up = frames[-1].depth - frame.depth
+                return [{"up": up, **case} for case in cases]
+        data, nodes = self._located(handler, schema)
+        read: JsonSchemaValue = {
+            "if": self._condition(handler, schema),
+            "path": list(data.path),
+        }
+        if outer:
+            items = SchemaScope(handler, schema).items(nodes)
+            with entered(outer[0].value._scope, items, schema, data.path):
+                read["each"] = outer[0].dump(handler, items, outer[1:])
+        cases = [read]
+        for default in self._defaults(handler, schema):
+            value: Any = default.value
+            try:
+                for each in outer:
+                    value = each.gather(value)
+            except UnboundReference:
+                continue
+            cases.append({"if": default.condition, "const": to_jsonable_python(value)})
+        return cases
+
 
 @dataclass(frozen=True, slots=True)
 class LiteralValue[T]:
@@ -695,6 +951,11 @@ class LiteralValue[T]:
     ) -> tuple[Default[T], ...]:
         return ()
 
+    def _source(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> list[JsonSchemaValue]:
+        return [{"const": self.value}]
+
 
 type Operand[T] = LiteralValue[T] | Reference[T]
 
@@ -714,11 +975,7 @@ class Projection:
             raise RuleDefinitionError(
                 "unique_by requires one concrete object item type"
             )
-        item = items[0]
-        if key == item.discriminator:
-            # Every alternative of a tagged union has the tag, under one alias.
-            item = TypeShape(item.alternatives[0])
-        shape, steps = Reference[object](item)._child(key)
+        shape, steps = Reference[object](items[0])._child(key)
         require_shape(shape, SCALARS, "unique_by requires primitive property values")
         return cls(steps[0])
 
@@ -828,12 +1085,10 @@ def primitive_array_operand[T](operand: Operand[T]) -> Operand[T]:
     return operand
 
 
-type ScalarOperand = Annotated[
-    InstanceOf[Reference[Primitive]] | InstanceOf[LiteralValue[Primitive]],
-    AfterValidator(
-        OperandShape(SCALARS, "Comparison operands must be JSON primitives")
-    ),
-]
+type ScalarOperand = (
+    InstanceOf[Reference[Primitive]] | InstanceOf[LiteralValue[Primitive]]
+)
+scalar_operand = OperandShape(SCALARS, "Comparison operands must be JSON primitives")
 type MembershipSubject = Annotated[
     InstanceOf[Reference[Primitive]] | InstanceOf[LiteralValue[Primitive]],
     AfterValidator(

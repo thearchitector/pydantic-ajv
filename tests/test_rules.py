@@ -37,6 +37,17 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             lambda x: x.value.in_(x.untyped),
             "Array operations require a declared item type",
         ),
+        (lambda x: x.value.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
+        (lambda x: x.values.every(lambda v: v), "every and where require a function"),
+        (lambda x: x.nested.where(lambda v: v.contains(1))[0] > 0, "no single item"),
+        (
+            lambda x: x.values.where(lambda v: v > 0).in_([1]),
+            "Membership subjects must be JSON primitives",
+        ),
+        (lambda x: x.values.disjoint(x.value), "Membership requires an array"),
+        (lambda x: x.value.in_(x.values.keys()), "keys requires a typed dictionary"),
     ],
     ids=[
         "array_subject",
@@ -45,6 +56,14 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "nested_literal",
         "nested_reference",
         "untyped_reference",
+        "every_scalar",
+        "every_nullable",
+        "every_fixed_tuple",
+        "every_non_rule",
+        "gathered_index",
+        "gathered_subject",
+        "disjoint_scalar",
+        "keys_of_array",
     ],
 )
 def test_invalid_operand_shapes(
@@ -57,6 +76,8 @@ def test_invalid_operand_shapes(
             values: list[int]
             nested: list[list[int]]
             untyped: list
+            optional: list[int] | None
+            pair: tuple[int, int]
 
             @rule
             @classmethod
@@ -278,6 +299,155 @@ def test_unique_by_union_tag() -> None:
     )
     then = rule_annotations(Items, "kinds")["then"]
     assert then["properties"]["items"]["uniqueItemProperties"] == ["itemKind"]
+
+
+def test_union_tag() -> None:
+    class Number(BaseModel):
+        kind: Literal["integer", "float"] = Field(alias="itemKind")
+
+    class Text(BaseModel):
+        kind: Literal["text"] = Field(alias="itemKind")
+
+    class Holder(BaseModel):
+        item: Annotated[Number | Text, Field(discriminator="kind")]
+        optional: Annotated[Number | Text | None, Field(discriminator="kind")] = None
+
+        @rule
+        @classmethod
+        def not_float(cls, x: RuleModel) -> Rule:
+            return x.item.kind != "float"
+
+        @rule
+        @classmethod
+        def optional_text(cls, x: RuleModel) -> Rule:
+            with pytest.raises(RuleDefinitionError, match="requires narrowing"):
+                _ = x.optional.kind
+            return x.optional.when(Number | Text).kind == "text"
+
+    number, text = {"itemKind": "float"}, {"itemKind": "text"}
+    assert_native(
+        Holder,
+        [
+            {"item": text},
+            {"item": {"itemKind": "integer"}},
+            {"item": number},
+            {"item": text, "optional": text},
+            {"item": text, "optional": number},
+            {"item": text, "optional": None},
+        ],
+        [True, True, False, True, False, True],
+    )
+    then = rule_annotations(Holder, "not_float")["then"]
+    tag = then["properties"]["item"]["properties"]["itemKind"]
+    assert tag == {"not": {"const": "float"}}
+
+
+def test_every() -> None:
+    class Range(BaseModel):
+        low: int
+        high: int = 10
+
+    class Ranges(BaseModel):
+        ranges: list[Range] = []
+        tags: list[str] | None = None
+        counts: list[int] = [0]
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.ranges.every(lambda r: r.low < r.high)
+
+        @rule
+        @classmethod
+        def named(cls, x: RuleModel) -> Rule:
+            return x.tags.when(list).every(lambda tag: tag != "")
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.counts.every(lambda count: count > 0)
+
+    assert_native(
+        Ranges,
+        [
+            {"counts": [1], "ranges": [{"low": 1, "high": 2}, {"low": 3}]},
+            {"counts": [1], "ranges": [{"low": 1, "high": 2}, {"low": 3, "high": 3}]},
+            {"counts": [1], "ranges": [{"low": 11}]},
+            {"counts": [1], "tags": ["a", ""]},
+            {"counts": [1], "tags": None},
+            {"counts": []},
+            {},
+        ],
+        [True, False, False, False, True, True, False],
+    )
+    then = rule_annotations(Ranges, "named")["then"]
+    assert then["properties"]["tags"]["items"]["then"] == {"not": {"const": ""}}
+
+
+def test_null_objects_and_arrays() -> None:
+    class Lookup(BaseModel):
+        options: list[str]
+
+    class Categorical(BaseModel):
+        lookup: Lookup | None = None
+        preset: str | None = None
+        colors: list[str] | None = None
+
+        @rule
+        @classmethod
+        def one_source(cls, x: RuleModel) -> Rule:
+            either = (x.lookup != None) | (x.preset != None)
+            return either & ((x.lookup == None) | (x.preset == None))
+
+        @rule
+        @classmethod
+        def colors_need_lookup(cls, x: RuleModel) -> Rule:
+            return (x.colors == None) | (x.lookup != None)
+
+    assert_native(
+        Categorical,
+        [
+            {"lookup": {"options": ["a"]}},
+            {"preset": "states"},
+            {},
+            {"lookup": {"options": []}, "preset": "states"},
+            {"preset": "states", "colors": ["red"]},
+        ],
+        [True, True, False, False, False],
+    )
+    needs_lookup = rule_annotations(Categorical, "colors_need_lookup")["anyOf"][1]
+    then = needs_lookup["allOf"][0]["then"]
+    assert then["properties"]["lookup"] == {"not": {"const": None}}
+
+
+def test_contains() -> None:
+    class Listing(BaseModel):
+        columns: list[str] = ["status"]
+        tags: list[str | None]
+        primary: str | None = None
+
+        @rule
+        @classmethod
+        def has_status(cls, x: RuleModel) -> Rule:
+            return x.columns.contains("status")
+
+        @rule
+        @classmethod
+        def tagged(cls, x: RuleModel) -> Rule:
+            return x.tags.contains(None) | x.tags.contains(x.primary)
+
+    assert_native(
+        Listing,
+        [
+            {"tags": [None]},
+            {"tags": ["a"], "primary": "a"},
+            {"tags": ["a"]},
+            {"tags": [None], "columns": ["id"]},
+        ],
+        [True, True, False, False],
+    )
+    then = rule_annotations(Listing, "has_status")["then"]
+    assert then["properties"]["columns"]["contains"] == {"const": "status"}
 
 
 def test_root_model() -> None:

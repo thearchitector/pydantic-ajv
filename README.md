@@ -12,6 +12,9 @@ It supports:
 - checking membership in a fixed set or another field's values
 - combining rules with AND and OR at any depth
 - accessing nested models, dictionary keys, and array items
+- checking every item of an array
+- checking membership in a property of an array of objects, and that arrays share no
+  value
 - applying rules to selected types and discriminated union variants
 - requiring unique properties across a collection of objects
 - custom validation messages, rule IDs, and descriptions
@@ -60,16 +63,23 @@ In a rule method, `x` refers to the model's fields:
 | Numeric ordering | `<`, `<=`, `>`, `>=`   | `x.low <= x.high`                         |
 | Fixed membership | `.in_(list_or_tuple)`  | `x.status.in_(["draft", "published"])`    |
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
+| Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
+| Filtered items   | `.where(function)`     | `x.users.where(lambda u: u.age > 17).id`  |
+| No shared values | `.disjoint(array)`     | `x.admins.id.disjoint(x.guests.id)`       |
+| Dictionary keys  | `.keys()`              | `x.locale.in_(x.titles.keys())`           |
+| Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
 | Nested field     | `.field`               | `x.address.country == "US"`               |
 | Dictionary key   | `["key"]`              | `x.prices["sale"] <= x.prices["regular"]` |
 | Array item       | `[index]`              | `x.values[0] < x.values[1]`               |
 | Type condition   | `.when(type_or_union)` | `x.value.when(int \| float) > 0`          |
+| Every item       | `.every(function)`     | `x.items.every(lambda i: i.quantity > 0)` |
 | Unique property  | `.unique_by("field")`  | `x.items.unique_by("sku")`                |
 
 Equality and membership accept JSON primitives: strings, numbers, booleans, and
-`None`. Ordering accepts numbers. Parenthesize comparisons when combining rules;
+`None`. Models, dictionaries, and arrays compare only with `None`, as in
+`x.address != None`. Ordering accepts numbers. Parenthesize comparisons when combining rules;
 use `&` and `|`, not Python `and`, `or`, or chained comparisons.
 
 ## Compare fields and compose rules
@@ -207,9 +217,100 @@ Order(fulfillment=Delivery(kind="delivery", distance=12))
 Order(fulfillment=Pickup(kind="pickup", store="downtown"))
 ```
 
+The tag itself needs no narrowing: `x.fulfillment.kind == "delivery"` reads it from
+every variant.
+
 For nullable models or containers, select the non-null type before traversing:
 `x.budget.when(Budget).limit > 0` or `x.costs.when(dict)["total"] > 0`.
 Use runtime types such as `dict` as targets.
+
+## Check every item
+
+Use `.every()` with a function that receives one item and returns a rule for
+it. The rule holds when it holds for every item:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import Rule, RuleModel, rule
+
+
+class Range(BaseModel):
+    low: int
+    high: int = 10
+
+
+class Schedule(BaseModel):
+    ranges: list[Range]
+    labels: list[str] | None = None
+
+    @rule(error="Each range must be ordered")
+    @classmethod
+    def ordered(cls, x: RuleModel) -> Rule:
+        return x.ranges.every(lambda r: r.low < r.high)
+
+    @rule(error="Labels must not be empty")
+    @classmethod
+    def labelled(cls, x: RuleModel) -> Rule:
+        return x.labels.when(list).every(lambda label: label != "")
+
+
+Schedule(ranges=[Range(low=1, high=2), Range(low=3)], labels=["morning"])
+```
+
+Inside the function, the item is the rule's root, so its own defaults apply and its
+fields compare with each other. Narrow nullable arrays with `.when(list)`.
+Fixed-length tuples aren't supported.
+
+Only `.in_()`, `.contains()`, and `.disjoint()` can also use values from outside the
+item, as in `x.items.every(lambda i: i.region.in_(x.regions))`. Other checks of an
+outer value fail to export. Such rules need [custom
+keywords](#check-against-values-in-an-array-of-objects) in Ajv.
+
+## Check against values in an array of objects
+
+An array of models gathers a field of its items as one list, for `.in_()` and
+`.contains()`. Nested arrays flatten, items without a value are left out, and
+`.when()` narrows the value of each item:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import Rule, RuleModel, rule
+
+
+class Column(BaseModel):
+    id: str
+
+
+class Table(BaseModel):
+    columns: list[Column]
+
+
+class Report(BaseModel):
+    tables: list[Table]
+    sort_by: str
+
+    @rule(error="sort_by must name a column")
+    @classmethod
+    def sort_column_exists(cls, x: RuleModel) -> Rule:
+        return x.sort_by.in_(x.tables.columns.id)
+
+
+Report(tables=[Table(columns=[Column(id="name")])], sort_by="name")
+```
+
+Filter the items first with `.where()` and a function like `.every()`'s, such as
+`x.owner.in_(x.fields.where(lambda f: f.type == "user").id)`. As in any rule, a check
+on a missing or unselected value passes, so it keeps the item.
+
+`.disjoint()` requires that two arrays, gathered or not, share no value:
+`x.admins.id.disjoint(x.guests.id)`.
+
+`.keys()` gathers a dictionary's keys, such as
+`x.default_locale.in_(x.title.when(dict).keys())`.
+
+Use brackets for fields whose names collide with helpers, such as
+`x.tables["contains"]`. These rules export as custom keywords, so Ajv consumers must
+add them from the [`js`](js) package; see [Validate with Ajv](#validate-with-ajv).
 
 ## Require unique object properties
 
@@ -353,6 +454,9 @@ Use Ajv, with support for custom errors and unique object properties:
 pnpm add ajv@8 ajv-errors ajv-keywords
 ```
 
+Rules that gather values also need the keywords in this repository's [`js`](js)
+package: `import { addKeywords } from "pydantic-ajv"`, then `addKeywords(ajv)`.
+
 Validate the `Article` schema exported by `Article.model_json_schema()` in the
 [quick start](#quick-start):
 
@@ -413,6 +517,26 @@ console.log(validate.errors);
 Use the 2020-12 entry point with
 [`$data: true`](https://ajv.js.org/guide/combining-schemas.html#data-reference)
 and [`strict: false`](https://ajv.js.org/strict-mode.html).
+
+Rules that compare two fields use `$data`. For an Ajv without `$data`, export with
+`NoDataJsonSchema`, which fails for any rule that would need it:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import NoDataJsonSchema, Rule, RuleModel, rule
+
+
+class Limit(BaseModel):
+    value: int
+
+    @rule
+    @classmethod
+    def positive(cls, x: RuleModel) -> Rule:
+        return x.value > 0
+
+
+schema = Limit.model_json_schema(schema_generator=NoDataJsonSchema)
+```
 
 ## License
 

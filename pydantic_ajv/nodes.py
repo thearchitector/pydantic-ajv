@@ -2,11 +2,12 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations, product
 from operator import ge, gt, le, lt
-from typing import Self, cast
+from typing import ClassVar, Self, cast
 
 from pydantic import BaseModel, GetJsonSchemaHandler, InstanceOf
 from pydantic.json_schema import JsonSchemaValue
@@ -30,8 +31,14 @@ from .references import (
     RuleDefinitionError,
     ScalarOperand,
     Schema,
+    SchemaScope,
+    Scope,
+    UnboundReference,
+    bound,
     conjunction,
+    entered,
     lookup,
+    scalar_operand,
     uniqueness_inputs,
 )
 from .validation import definition
@@ -353,6 +360,80 @@ class Uniqueness(AtomicNode[ObjectCollection, str, Data, str]):
         return left.constrain({"type": "array", "uniqueItemProperties": [right]})
 
 
+class KeywordNode[Left](Node):
+    """A check of gathered values, which only a custom Ajv keyword can read."""
+
+    keyword: ClassVar[str]
+
+    @property
+    @abstractmethod
+    def operands(self) -> tuple[Operand[Left], Operand[PrimitiveArray]]: ...
+
+    @abstractmethod
+    def test(self, left: Left, right: PrimitiveArray) -> bool: ...
+
+    def resolve(self, instance: BaseModel) -> bool:
+        left_operand, right_operand = self.operands
+        left, right = left_operand._resolve(instance), right_operand._resolve(instance)
+        return (
+            isinstance(left, PydanticUndefinedType)
+            or isinstance(right, PydanticUndefinedType)
+            or self.test(left, right)
+        )
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue:
+        sources = [operand._source(handler, schema) for operand in self.operands]
+        return {self.keyword: sources}
+
+
+@dataclass(frozen=True, slots=True)
+class InValues(KeywordNode[Primitive]):
+    keyword: ClassVar[str] = "inValues"
+    subject: Operand[Primitive]
+    collection: Reference[PrimitiveArray]
+
+    def __post_init__(self) -> None:
+        membership_inputs(self.subject, self.collection)
+
+    @property
+    def operands(self) -> tuple[Operand[Primitive], Operand[PrimitiveArray]]:
+        return self.subject, self.collection
+
+    def test(self, left: Primitive, right: PrimitiveArray) -> bool:
+        return left in right
+
+
+@dataclass(frozen=True, slots=True)
+class Disjoint(KeywordNode[PrimitiveArray]):
+    keyword: ClassVar[str] = "disjointValues"
+    left: Reference[PrimitiveArray]
+    right: Reference[PrimitiveArray] | LiteralValue[LiteralCollection]
+
+    def __post_init__(self) -> None:
+        disjoint_inputs(self.left, self.right)
+
+    @property
+    def operands(self) -> tuple[Operand[PrimitiveArray], Operand[PrimitiveArray]]:
+        return self.left, self.right
+
+    def test(self, left: PrimitiveArray, right: PrimitiveArray) -> bool:
+        return not any(value in right for value in left)
+
+
+def membership(
+    subject: Operand[Primitive],
+    collection: Reference[PrimitiveArray] | LiteralValue[LiteralCollection],
+) -> Node:
+    if isinstance(collection, Reference) and (
+        collection._each is not None
+        or (isinstance(subject, Reference) and subject._scope is not collection._scope)
+    ):
+        return InValues(subject, collection)
+    return Membership(subject, collection)
+
+
 def static[T](operand: Operand[T], case: Default[T] | None) -> T:
     if case is not None:
         return case.value
@@ -379,13 +460,21 @@ def comparison_operands[T](
 def equality_inputs(
     operator: EqualityOperator, left: ScalarOperand, right: ScalarOperand
 ) -> None:
-    pass
+    # Any value can be null, so a model or array compares with None.
+    if not any(isinstance(o, LiteralValue) and o.value is None for o in (left, right)):
+        scalar_operand(left)
+        scalar_operand(right)
 
 
 @definition("Numeric comparisons require numeric operands; narrow unions with .when()")
 def ordering_inputs(
     operator: OrderingOperator, left: NumericOperand, right: NumericOperand
 ) -> None:
+    pass
+
+
+@definition("disjoint requires two arrays of primitive elements")
+def disjoint_inputs(left: ArrayOperand, right: ArrayOperand) -> None:
     pass
 
 
@@ -417,6 +506,59 @@ class Logical(Node):
                 self.right.dump(handler, schema),
             ]
         }
+
+
+@dataclass(frozen=True, slots=True)
+class Every(Node):
+    """A node, built from an item reference, that holds for every item of an array."""
+
+    collection: Reference[PrimitiveArray | ObjectCollection]
+    scope: Scope
+    node: Node
+
+    def __post_init__(self) -> None:
+        every_inputs(self.collection, self.scope, self.node)
+
+    def holds(self, items: PrimitiveArray | ObjectCollection) -> bool:
+        for item in items:
+            with bound(self.scope, item):
+                # The item node reads each item as its root, whatever its type.
+                if not self.node.resolve(cast(BaseModel, item)):
+                    return False
+        return True
+
+    def resolve(self, instance: BaseModel) -> bool:
+        items = self.collection._resolve(instance)
+        return isinstance(items, PydanticUndefinedType) or self.holds(items)
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue:
+        data, nodes = self.collection._located(handler, schema)
+        items = SchemaScope(handler, schema).items(nodes)
+        with entered(self.scope, items, schema, data.path):
+            item = self.node.dump(handler, items)
+        branches: list[JsonSchemaValue] = [
+            {
+                "if": self.collection._condition(handler, schema),
+                "then": data.constrain({"type": "array", "items": item}),
+            }
+        ]
+        for case in self.collection._defaults(handler, schema):
+            # A default checked against an outer value isn't known until validation.
+            with suppress(UnboundReference):
+                if not self.holds(case.value):
+                    branches.append({"if": case.condition, "then": False})
+        return branches[0] if len(branches) == 1 else {"allOf": branches}
+
+
+@definition("every requires an array reference, a scope, and a node")
+def every_inputs(
+    collection: InstanceOf[Reference[object]],
+    scope: InstanceOf[Scope],
+    node: InstanceOf[Node],
+) -> None:
+    collection._shape.item()
 
 
 @definition("Logical operations require an operator and two nodes")

@@ -19,7 +19,7 @@ from pydantic import (
 )
 from pydantic.json_schema import JsonSchemaValue
 
-from pydantic_ajv import Rule, RuleModel, rule
+from pydantic_ajv import NoDataJsonSchema, Rule, RuleDefinitionError, RuleModel, rule
 
 
 def reference(filename: str, case: str | None = None) -> JsonSchemaValue:
@@ -189,6 +189,155 @@ def test_fixed_array_indexes() -> None:
             return x.root[0] < x.root[1]
 
     assert Increasing.model_json_schema() == reference("array_indexes.json")
+
+
+def test_every_item() -> None:
+    class Range(BaseModel):
+        low: int
+        high: int = 10
+
+    class Ranges(BaseModel):
+        ranges: list[Range] = [Range(low=11)]
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.ranges.every(lambda r: r.low < r.high)
+
+    assert Ranges.model_json_schema() == reference("every.json")
+
+
+def test_in_values() -> None:
+    class Entry(BaseModel):
+        id: str = Field(alias="entryId")
+
+    class Choice(BaseModel):
+        entries: list[Entry] = [Entry(entryId="home")]
+        pick: str
+
+        @rule
+        @classmethod
+        def known(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.id)
+
+    assert Choice.model_json_schema() == reference("in_values.json")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        lambda x: x.entries.id == None,
+        lambda x: x.entries.id.every(lambda i: i != ""),
+        lambda x: x.entries.details.unique_by("id"),
+    ],
+    ids=["equality", "every", "unique_by"],
+)
+def test_gathered_values_need_a_keyword(
+    expression: Callable[[RuleModel], Rule],
+) -> None:
+    class Detail(BaseModel):
+        id: str
+
+    class Entry(BaseModel):
+        id: str
+        details: list[Detail]
+
+    class Gathered(BaseModel):
+        entries: list[Entry]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    with pytest.raises(RuleDefinitionError, match="have no single location"):
+        Gathered.model_json_schema()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        lambda x: x.groups.every(lambda g: g.size < x.limit),
+        lambda x: x.groups.every(lambda g: x.limit > 0),
+        lambda x: x.groups.every(lambda g: x.groups.every(lambda h: h.size > 0)),
+        lambda x: x.groups.every(
+            lambda g: x.limit.in_(x.groups.where(lambda h: h.size.in_(g.sizes)).size)
+        ),
+    ],
+    ids=["comparison", "outer_only", "every", "where_between"],
+)
+def test_outer_values_need_a_keyword(expression: Callable[[RuleModel], Rule]) -> None:
+    class Group(BaseModel):
+        size: int = 1
+        sizes: list[int] = []
+
+    class Outer(BaseModel):
+        groups: list[Group]
+        limit: int
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    assert Outer(groups=[], limit=1)
+    with pytest.raises(RuleDefinitionError, match="from outside the item"):
+        Outer.model_json_schema()
+
+
+def test_outer_values_with_unknown_defaults_are_skipped() -> None:
+    class Group(BaseModel):
+        name: str
+
+    class Outer(BaseModel):
+        names: list[str] = ["b"]
+        groups: list[Group] = [Group(name="a")]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return x.groups.every(lambda g: g.name.in_(x.names))
+
+        @rule
+        @classmethod
+        def filtered(cls, x: RuleModel) -> Rule:
+            named = x.groups.where(lambda g: g.name.in_(x.names))
+            return named.name.contains("a")
+
+    every, filtered = Outer.model_json_schema()["allOf"]
+    # Omitting groups leaves both rules unchecked: they depend on the document's names.
+    assert "allOf" not in every
+    assert [set(case) for case in filtered["inValues"][1]] == [{"if", "path", "each"}]
+
+
+def test_no_data_export() -> None:
+    class Positive(BaseModel):
+        low: int
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.low > 0
+
+    class Ordered(BaseModel):
+        low: int
+        high: int
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.low < x.high
+
+    class Parent(BaseModel):
+        child: Ordered
+
+    assert (
+        Positive.model_json_schema(schema_generator=NoDataJsonSchema)
+        == Positive.model_json_schema()
+    )
+    for model in (Ordered, Parent):
+        with pytest.raises(RuleDefinitionError, match=r"'ordered' compares fields"):
+            model.model_json_schema(schema_generator=NoDataJsonSchema)
 
 
 def test_unique_properties_with_aliases() -> None:
