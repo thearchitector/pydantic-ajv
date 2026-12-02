@@ -8,6 +8,7 @@ from pydantic import BaseModel, GetJsonSchemaHandler, InstanceOf, ValidateAs
 from pydantic.json_schema import JsonSchemaValue
 
 from .nodes import (
+    Disjoint,
     Equality,
     EqualityOperator,
     Every,
@@ -213,12 +214,7 @@ class RuleModel(Reference[Any]):
     def in_[T: Primitive](
         self, collection: InstanceOf[RuleModel] | JsonCollection[T]
     ) -> Rule:
-        operand = (
-            collection
-            if isinstance(collection, RuleModel)
-            else LiteralValue(tuple(collection))
-        )
-        return Rule(membership(self, operand))
+        return Rule(membership(self, _collection(collection)))
 
     @definition("Membership requires an array of primitive elements")
     def contains(
@@ -228,6 +224,12 @@ class RuleModel(Reference[Any]):
         ],
     ) -> Rule:
         return Rule(membership(_operand(value), self))
+
+    @definition("disjoint requires two arrays of primitive elements")
+    def disjoint[T: Primitive](
+        self, other: InstanceOf[RuleModel] | JsonCollection[T]
+    ) -> Rule:
+        return Rule(Disjoint(self, _collection(other)))
 
     def every(self, check: Callable[[RuleModel], Rule]) -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""
@@ -249,6 +251,12 @@ class RuleModel(Reference[Any]):
     @definition("unique_by requires a string property name")
     def unique_by(self, property_name: PropertyName) -> Rule:
         return Rule(Uniqueness(self, Projection.for_collection(self, property_name)))
+
+
+def _collection[T: Primitive](
+    values: RuleModel | JsonCollection[T],
+) -> Reference[Any] | LiteralValue[Any]:
+    return values if isinstance(values, RuleModel) else LiteralValue(tuple(values))
 
 
 def _operand(value: object) -> Operand[Any]:

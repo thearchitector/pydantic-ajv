@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations, product
 from operator import ge, gt, le, lt
-from typing import Self, cast
+from typing import ClassVar, Self, cast
 
 from pydantic import BaseModel, GetJsonSchemaHandler, InstanceOf
 from pydantic.json_schema import JsonSchemaValue
@@ -355,30 +355,66 @@ class Uniqueness(AtomicNode[ObjectCollection, str, Data, str]):
         return left.constrain({"type": "array", "uniqueItemProperties": [right]})
 
 
-@dataclass(frozen=True, slots=True)
-class InValues(Node):
-    """Membership in gathered values, which only a custom Ajv keyword can read."""
+class KeywordNode[Left](Node):
+    """A check of gathered values, which only a custom Ajv keyword can read."""
 
+    keyword: ClassVar[str]
+
+    @property
+    @abstractmethod
+    def operands(self) -> tuple[Operand[Left], Operand[PrimitiveArray]]: ...
+
+    @abstractmethod
+    def test(self, left: Left, right: PrimitiveArray) -> bool: ...
+
+    def resolve(self, instance: BaseModel) -> bool:
+        left_operand, right_operand = self.operands
+        left, right = left_operand._resolve(instance), right_operand._resolve(instance)
+        return (
+            isinstance(left, PydanticUndefinedType)
+            or isinstance(right, PydanticUndefinedType)
+            or self.test(left, right)
+        )
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue:
+        sources = [operand._source(handler, schema) for operand in self.operands]
+        return {self.keyword: sources}
+
+
+@dataclass(frozen=True, slots=True)
+class InValues(KeywordNode[Primitive]):
+    keyword: ClassVar[str] = "inValues"
     subject: Operand[Primitive]
     collection: Reference[PrimitiveArray]
 
     def __post_init__(self) -> None:
         membership_inputs(self.subject, self.collection)
 
-    def resolve(self, instance: BaseModel) -> bool:
-        subject = self.subject._resolve(instance)
-        values = self.collection._resolve(instance)
-        return (
-            isinstance(subject, PydanticUndefinedType)
-            or isinstance(values, PydanticUndefinedType)
-            or subject in values
-        )
+    @property
+    def operands(self) -> tuple[Operand[Primitive], Operand[PrimitiveArray]]:
+        return self.subject, self.collection
 
-    def dump(
-        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
-    ) -> JsonSchemaValue:
-        operands = (self.subject, self.collection)
-        return {"inValues": [operand._source(handler, schema) for operand in operands]}
+    def test(self, left: Primitive, right: PrimitiveArray) -> bool:
+        return left in right
+
+
+@dataclass(frozen=True, slots=True)
+class Disjoint(KeywordNode[PrimitiveArray]):
+    keyword: ClassVar[str] = "disjointValues"
+    left: Reference[PrimitiveArray]
+    right: Reference[PrimitiveArray] | LiteralValue[LiteralCollection]
+
+    def __post_init__(self) -> None:
+        disjoint_inputs(self.left, self.right)
+
+    @property
+    def operands(self) -> tuple[Operand[PrimitiveArray], Operand[PrimitiveArray]]:
+        return self.left, self.right
+
+    def test(self, left: PrimitiveArray, right: PrimitiveArray) -> bool:
+        return not any(value in right for value in left)
 
 
 def membership(
@@ -426,6 +462,11 @@ def equality_inputs(
 def ordering_inputs(
     operator: OrderingOperator, left: NumericOperand, right: NumericOperand
 ) -> None:
+    pass
+
+
+@definition("disjoint requires two arrays of primitive elements")
+def disjoint_inputs(left: ArrayOperand, right: ArrayOperand) -> None:
     pass
 
 

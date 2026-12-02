@@ -13,7 +13,8 @@ It supports:
 - combining rules with AND and OR at any depth
 - accessing nested models, dictionary keys, and array items
 - checking every item of an array
-- checking membership in a property of an array of objects
+- checking membership in a property of an array of objects, and that arrays share no
+  value
 - applying rules to selected types and discriminated union variants
 - requiring unique properties across a collection of objects
 - custom validation messages, rule IDs, and descriptions
@@ -64,6 +65,7 @@ In a rule method, `x` refers to the model's fields:
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
 | Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
 | Filtered items   | `.where(function)`     | `x.users.where(lambda u: u.age > 17).id`  |
+| No shared values | `.disjoint(array)`     | `x.admins.id.disjoint(x.guests.id)`       |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -293,6 +295,9 @@ Report(tables=[Table(columns=[Column(id="name")])], sort_by="name")
 Filter the items first with `.where()` and a function like `.every()`'s, such as
 `x.owner.in_(x.fields.where(lambda f: f.type == "user").id)`. As in any rule, a check
 on a missing or unselected value passes, so it keeps the item.
+
+`.disjoint()` requires that two arrays, gathered or not, share no value:
+`x.admins.id.disjoint(x.guests.id)`.
 
 Use brackets for fields whose names collide with helpers, such as
 `x.tables["contains"]`. These rules export as custom keywords, so Ajv consumers must

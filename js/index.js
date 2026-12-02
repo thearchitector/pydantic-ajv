@@ -4,6 +4,10 @@ const keywords = {
     test: (subject, values) => values.includes(subject),
     message: "must be equal to one of the referenced values",
   },
+  disjointValues: {
+    test: (left, right) => !left.some((value) => right.includes(value)),
+    message: "must NOT share values with the referenced values",
+  },
 };
 
 const segments = (pointer) =>

@@ -80,9 +80,37 @@ class Filtered(BaseModel):
         return x.single.when(str).in_(singles.field_id)
 
 
+class Content(BaseModel):
+    type: Literal["field", "table"]
+    id: str
+
+
+class Page(BaseModel):
+    contents: list[Content] = []
+
+
+class NoOverlap(BaseModel):
+    pages: list[Page] = []
+    tables: list[Table] = []
+    key_ids: list[str] = []
+
+    @rule
+    @classmethod
+    def page_fields_not_in_tables(cls, x: RuleModel) -> Rule:
+        contents = x.pages.contents.where(lambda c: c.type == "field")
+        return contents.id.disjoint(x.tables.column_ids)
+
+    @rule
+    @classmethod
+    def keys_not_in_tables(cls, x: RuleModel) -> Rule:
+        return x.key_ids.disjoint(x.tables.column_ids) & x.key_ids.disjoint(["id"])
+
+
 type Case = tuple[type[BaseModel], list[object], list[object]]
 
 USER = {"fieldId": "a", "type_config": {"type": "user"}, "multi": True}
+
+FIELD_A = {"type": "field", "id": "a"}
 
 CASES: list[Case] = [
     (
@@ -126,6 +154,30 @@ CASES: list[Case] = [
             {"owner": "a", "fields": []},
             {"single": "b", "fields": [{"fieldId": "b", "multi": True}]},
             {"single": "reserved", "fields": [{"fieldId": "reserved"}]},
+        ],
+    ),
+    (
+        NoOverlap,
+        [
+            {},
+            {"pages": [{"contents": [FIELD_A]}], "tables": [{}]},
+            {
+                "pages": [{"contents": [{"type": "table", "id": "a"}]}],
+                "tables": [{"column_ids": ["a"]}],
+            },
+            {"key_ids": ["a"], "tables": [{"column_ids": ["b"]}]},
+        ],
+        [
+            {
+                "pages": [{}, {"contents": [FIELD_A]}],
+                "tables": [{}, {"column_ids": ["b", "a"]}],
+            },
+            {
+                "pages": [{"contents": [{"type": "field", "id": "name"}]}],
+                "tables": [{}],
+            },
+            {"key_ids": ["b", "a"], "tables": [{"column_ids": ["a"]}]},
+            {"key_ids": ["id"]},
         ],
     ),
 ]
