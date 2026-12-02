@@ -12,6 +12,7 @@ from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    Field,
     GetJsonSchemaHandler,
     InstanceOf,
     ValidateAs,
@@ -47,6 +48,7 @@ __all__ = [
     "ContainerStep",
     "Data",
     "Default",
+    "Each",
     "JsonKind",
     "LiteralCollection",
     "LiteralValue",
@@ -167,6 +169,12 @@ class TypeShape:
                     )
         return frozenset(kinds)
 
+    def declared(self) -> object:
+        """The annotation, with the discriminator it was declared with."""
+        if self.discriminator is None:
+            return self.annotation
+        return Annotated[self.annotation, Field(discriminator=self.discriminator)]
+
     def concrete(self) -> object:
         if len(self.alternatives) != 1:
             raise RuleDefinitionError("Union traversal requires narrowing with .when()")
@@ -226,7 +234,7 @@ class TypeShape:
         require_shape(
             self,
             frozenset({JsonKind.ARRAY}),
-            "every requires an array; narrow nullable arrays with .when()",
+            "Item rules and values require an array; narrow nullable arrays with .when()",
         )
         items = self.array_items()
         fixed = any(
@@ -235,7 +243,9 @@ class TypeShape:
             for alternative in self.alternatives
         )
         if fixed or len(items) != 1:
-            raise RuleDefinitionError("every requires one item type for every item")
+            raise RuleDefinitionError(
+                "Item rules and values require one item type for every item"
+            )
         return items[0]
 
 
@@ -592,12 +602,50 @@ class Narrowing:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class Each:
+    """A value of every array item that has one, flattening values that are arrays."""
+
+    collection: Reference[Any]
+    value: Reference[Any]
+
+    @property
+    def shape(self) -> TypeShape:
+        return TypeShape(list[self.item_shape.declared()])  # type: ignore[misc]
+
+    @property
+    def item_shape(self) -> TypeShape:
+        shape = self.value._shape
+        return shape.item() if shape.kinds == {JsonKind.ARRAY} else shape
+
+    def gather(self, items: Collection[Any]) -> list[Any]:
+        values: list[Any] = []
+        for item in items:
+            value = self.value._resolve(item)
+            if isinstance(value, PydanticUndefinedType):
+                continue
+            if self.value._shape.kinds == {JsonKind.ARRAY}:
+                values.extend(value)
+            else:
+                values.append(value)
+        return values
+
+    def dump(
+        self,
+        handler: GetJsonSchemaHandler,
+        item: JsonSchemaValue,
+        outer: tuple[Each, ...],
+    ) -> JsonSchemaValue:
+        return {"value": self.value._source(handler, item, outer)}
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class Reference[T]:
     """A reference already carrying its model fields, types, and local guards."""
 
     _shape: TypeShape
     _steps: tuple[Step, ...] = ()
     _guards: tuple[Narrowing, ...] = ()
+    _each: Each | None = None
 
     def __post_init__(self) -> None:
         reference_metadata(self._shape, self._steps, self._guards)
@@ -654,6 +702,14 @@ class Reference[T]:
         return shape, (*self._steps, step)
 
     def _resolve(self, instance: BaseModel) -> T | PydanticUndefinedType:
+        if self._each is not None:
+            items = self._each.collection._resolve(instance)
+            # Gathered values are a list, the shape such a reference declares.
+            return (
+                items
+                if isinstance(items, PydanticUndefinedType)
+                else cast(T, self._each.gather(items))
+            )
         if not all(guard.matches(instance) for guard in self._guards):
             return MISSING
         # Model lookup is dynamic; construction has checked the declared shape.
@@ -666,6 +722,8 @@ class Reference[T]:
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> tuple[Data, list[Schema]]:
         """This reference's emitted location and the schemas there."""
+        if self._each is not None:
+            raise RuleDefinitionError("Gathered values have no single location")
         keys = [(step, step.exported_key(handler)) for step in self._steps]
         emitted_steps = tuple(step for step, key in keys if key is not None)
         path = tuple(key for _, key in keys if key is not None)
@@ -729,6 +787,34 @@ class Reference[T]:
         # As in _resolve, the default's type is dynamic but matches the declared shape.
         return Default(conjunction(conditions), cast(T, value))
 
+    def _source(
+        self,
+        handler: GetJsonSchemaHandler,
+        schema: JsonSchemaValue,
+        outer: tuple[Each, ...] = (),
+    ) -> list[JsonSchemaValue]:
+        """Where a keyword reads this value: the first case whose ``if`` holds.
+
+        Each of ``outer`` gathers from the values read before it.
+        """
+        if self._each is not None:
+            return self._each.collection._source(handler, schema, (self._each, *outer))
+        data, nodes = self._located(handler, schema)
+        read: JsonSchemaValue = {
+            "if": self._condition(handler, schema),
+            "path": list(data.path),
+        }
+        if outer:
+            items = SchemaScope(handler, schema).items(nodes)
+            read["each"] = outer[0].dump(handler, items, outer[1:])
+        cases = [read]
+        for default in self._defaults(handler, schema):
+            value: Any = default.value
+            for each in outer:
+                value = each.gather(value)
+            cases.append({"if": default.condition, "const": to_jsonable_python(value)})
+        return cases
+
 
 @dataclass(frozen=True, slots=True)
 class LiteralValue[T]:
@@ -752,6 +838,11 @@ class LiteralValue[T]:
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> tuple[Default[T], ...]:
         return ()
+
+    def _source(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> list[JsonSchemaValue]:
+        return [{"const": self.value}]
 
 
 type Operand[T] = LiteralValue[T] | Reference[T]

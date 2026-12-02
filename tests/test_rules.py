@@ -37,9 +37,9 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             lambda x: x.value.in_(x.untyped),
             "Array operations require a declared item type",
         ),
-        (lambda x: x.value.every(lambda v: v > 0), "every requires an array"),
-        (lambda x: x.optional.every(lambda v: v > 0), "every requires an array"),
-        (lambda x: x.pair.every(lambda v: v > 0), "every requires one item type"),
+        (lambda x: x.value.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
         (lambda x: x.values.every(lambda v: v), "every requires a function"),
     ],
     ids=[

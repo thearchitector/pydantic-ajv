@@ -13,6 +13,7 @@ It supports:
 - combining rules with AND and OR at any depth
 - accessing nested models, dictionary keys, and array items
 - checking every item of an array
+- checking membership in a property of an array of objects
 - applying rules to selected types and discriminated union variants
 - requiring unique properties across a collection of objects
 - custom validation messages, rule IDs, and descriptions
@@ -61,6 +62,7 @@ In a rule method, `x` refers to the model's fields:
 | Numeric ordering | `<`, `<=`, `>`, `>=`   | `x.low <= x.high`                         |
 | Fixed membership | `.in_(list_or_tuple)`  | `x.status.in_(["draft", "published"])`    |
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
+| Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -255,6 +257,42 @@ Inside the function, reference only the item: the item is the rule's root, so
 its own defaults apply and its fields compare with each other. Narrow nullable
 arrays with `.when(list)`. Fixed-length tuples aren't supported.
 
+## Check against values in an array of objects
+
+An array of models gathers a field of its items as one list, for `.in_()` and
+`.contains()`. Nested arrays flatten, items without a value are left out, and
+`.when()` narrows the value of each item:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import Rule, RuleModel, rule
+
+
+class Column(BaseModel):
+    id: str
+
+
+class Table(BaseModel):
+    columns: list[Column]
+
+
+class Report(BaseModel):
+    tables: list[Table]
+    sort_by: str
+
+    @rule(error="sort_by must name a column")
+    @classmethod
+    def sort_column_exists(cls, x: RuleModel) -> Rule:
+        return x.sort_by.in_(x.tables.columns.id)
+
+
+Report(tables=[Table(columns=[Column(id="name")])], sort_by="name")
+```
+
+Use brackets for fields whose names collide with helpers, such as
+`x.tables["contains"]`. These rules export as custom keywords, so Ajv consumers must
+add them from the [`js`](js) package; see [Validate with Ajv](#validate-with-ajv).
+
 ## Require unique object properties
 
 Use `.unique_by()` with a direct primitive property of each model or dictionary
@@ -396,6 +434,9 @@ Use Ajv, with support for custom errors and unique object properties:
 ```bash
 pnpm add ajv@8 ajv-errors ajv-keywords
 ```
+
+Rules that gather values also need the keywords in this repository's [`js`](js)
+package: `import { addKeywords } from "pydantic-ajv"`, then `addKeywords(ajv)`.
 
 Validate the `Article` schema exported by `Article.model_json_schema()` in the
 [quick start](#quick-start):

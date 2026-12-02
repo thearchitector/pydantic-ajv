@@ -207,6 +207,53 @@ def test_every_item() -> None:
     assert Ranges.model_json_schema() == reference("every.json")
 
 
+def test_in_values() -> None:
+    class Entry(BaseModel):
+        id: str = Field(alias="entryId")
+
+    class Choice(BaseModel):
+        entries: list[Entry] = [Entry(entryId="home")]
+        pick: str
+
+        @rule
+        @classmethod
+        def known(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.id)
+
+    assert Choice.model_json_schema() == reference("in_values.json")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        lambda x: x.entries.id == None,
+        lambda x: x.entries.id.every(lambda i: i != ""),
+        lambda x: x.entries.details.unique_by("id"),
+    ],
+    ids=["equality", "every", "unique_by"],
+)
+def test_gathered_values_need_a_keyword(
+    expression: Callable[[RuleModel], Rule],
+) -> None:
+    class Detail(BaseModel):
+        id: str
+
+    class Entry(BaseModel):
+        id: str
+        details: list[Detail]
+
+    class Gathered(BaseModel):
+        entries: list[Entry]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    with pytest.raises(RuleDefinitionError, match="have no single location"):
+        Gathered.model_json_schema()
+
+
 def test_no_data_export() -> None:
     class Positive(BaseModel):
         low: int

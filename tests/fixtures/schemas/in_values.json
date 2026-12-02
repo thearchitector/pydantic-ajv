@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "Entry": {
+      "properties": {
+        "entryId": {
+          "title": "Entryid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entryId"
+      ],
+      "title": "Entry",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "inValues": [
+        [
+          {
+            "if": {
+              "properties": {
+                "pick": true
+              },
+              "required": [
+                "pick"
+              ],
+              "type": "object"
+            },
+            "path": [
+              "pick"
+            ]
+          }
+        ],
+        [
+          {
+            "each": {
+              "value": [
+                {
+                  "if": {
+                    "properties": {
+                      "entryId": true
+                    },
+                    "required": [
+                      "entryId"
+                    ],
+                    "type": "object"
+                  },
+                  "path": [
+                    "entryId"
+                  ]
+                }
+              ]
+            },
+            "if": {
+              "properties": {
+                "entries": true
+              },
+              "required": [
+                "entries"
+              ],
+              "type": "object"
+            },
+            "path": [
+              "entries"
+            ]
+          },
+          {
+            "const": [
+              "home"
+            ],
+            "if": {
+              "not": {
+                "required": [
+                  "entries"
+                ]
+              },
+              "type": "object"
+            }
+          }
+        ]
+      ],
+      "title": "known"
+    }
+  ],
+  "properties": {
+    "entries": {
+      "default": [
+        {
+          "entryId": "home"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/Entry"
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "pick": {
+      "title": "Pick",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pick"
+  ],
+  "title": "Choice",
+  "type": "object"
+}

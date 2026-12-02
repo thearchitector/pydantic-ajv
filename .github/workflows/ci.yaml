@@ -28,3 +28,12 @@ jobs:
 
             - name: Test
               run: uv run pytest
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 22
+
+            - name: Test Ajv keywords
+              run: |
+                  npm --prefix js ci
+                  npm --prefix js test

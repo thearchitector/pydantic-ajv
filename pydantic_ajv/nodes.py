@@ -355,6 +355,41 @@ class Uniqueness(AtomicNode[ObjectCollection, str, Data, str]):
         return left.constrain({"type": "array", "uniqueItemProperties": [right]})
 
 
+@dataclass(frozen=True, slots=True)
+class InValues(Node):
+    """Membership in gathered values, which only a custom Ajv keyword can read."""
+
+    subject: Operand[Primitive]
+    collection: Reference[PrimitiveArray]
+
+    def __post_init__(self) -> None:
+        membership_inputs(self.subject, self.collection)
+
+    def resolve(self, instance: BaseModel) -> bool:
+        subject = self.subject._resolve(instance)
+        values = self.collection._resolve(instance)
+        return (
+            isinstance(subject, PydanticUndefinedType)
+            or isinstance(values, PydanticUndefinedType)
+            or subject in values
+        )
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue:
+        operands = (self.subject, self.collection)
+        return {"inValues": [operand._source(handler, schema) for operand in operands]}
+
+
+def membership(
+    subject: Operand[Primitive],
+    collection: Reference[PrimitiveArray] | LiteralValue[LiteralCollection],
+) -> Node:
+    if isinstance(collection, Reference) and collection._each is not None:
+        return InValues(subject, collection)
+    return Membership(subject, collection)
+
+
 def static[T](operand: Operand[T], case: Default[T] | None) -> T:
     if case is not None:
         return case.value

@@ -1,8 +1,8 @@
 """Model-shaped symbolic authoring with eager operator type checks."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar
+from dataclasses import dataclass, replace
+from typing import Annotated, Any, ClassVar, cast
 
 from pydantic import BaseModel, GetJsonSchemaHandler, InstanceOf, ValidateAs
 from pydantic.json_schema import JsonSchemaValue
@@ -13,13 +13,15 @@ from .nodes import (
     Every,
     Logical,
     LogicalOperator,
-    Membership,
     Node,
     Ordering,
     OrderingOperator,
     Uniqueness,
+    membership,
 )
 from .references import (
+    Each,
+    JsonKind,
     LiteralValue,
     Narrowing,
     Number,
@@ -109,6 +111,7 @@ class RuleModel(Reference[Any]):
         shape: TypeShape,
         steps: tuple[Step, ...] = (),
         guards: tuple[Narrowing, ...] = (),
+        each: Each | None = None,
     ) -> RuleModel:
         symbolic = RuleModel
         if is_model(shape.annotation):
@@ -125,23 +128,44 @@ class RuleModel(Reference[Any]):
                     },
                 )
             symbolic = cls._model_types[model]
-        return symbolic(shape, steps, guards)
+        return symbolic(shape, steps, guards, each)
 
     def __getattr__(self, name: str) -> RuleModel:
         if name.startswith("_"):
             raise AttributeError(name)
-        if name != self._shape.discriminator and not is_model(self._shape.concrete()):
+        if (
+            name != self._shape.discriminator
+            and not is_model(self._shape.concrete())
+            and self._shape.kinds != {JsonKind.ARRAY}
+        ):
             raise RuleDefinitionError(
                 "Attribute access requires a model; use indexing for containers"
             )
         return self[name]
 
+    def _gather(self, value: RuleModel) -> RuleModel:
+        each = Each(self, value)
+        return RuleModel._new(each.shape, each=each)
+
+    def _mapped(self, change: Callable[[RuleModel], RuleModel]) -> RuleModel:
+        assert self._each is not None
+        # Gathered values come from references made while authoring the rule.
+        each = replace(self._each, value=change(cast(RuleModel, self._each.value)))
+        return RuleModel._new(each.shape, each=each)
+
     @definition("Paths require string keys or nonnegative indexes")
     def __getitem__(self, key: PathKey) -> RuleModel:
+        each = self._each
+        if each is not None and each.value._shape == each.item_shape:
+            return self._mapped(lambda value: value[key])
+        if isinstance(key, str) and self._shape.kinds == {JsonKind.ARRAY}:
+            return self._gather(RuleModel._new(self._shape.item())[key])
         shape, steps = Reference._child(self, key)
         return RuleModel._new(shape, steps, self._guards)
 
     def when(self, target: object) -> RuleModel:
+        if self._each is not None:
+            return self._mapped(lambda value: value.when(target))
         shape, targets = self._shape.select(target)
         guard = Narrowing(self, targets)
         return RuleModel._new(shape, self._steps, (*self._guards, guard))
@@ -194,7 +218,7 @@ class RuleModel(Reference[Any]):
             if isinstance(collection, RuleModel)
             else LiteralValue(tuple(collection))
         )
-        return Rule(Membership(self, operand))
+        return Rule(membership(self, operand))
 
     @definition("Membership requires an array of primitive elements")
     def contains(
@@ -203,7 +227,7 @@ class RuleModel(Reference[Any]):
             object, ValidateAs(InstanceOf[RuleModel] | JsonLiteral, lambda value: value)
         ],
     ) -> Rule:
-        return Rule(Membership(_operand(value), self))
+        return Rule(membership(_operand(value), self))
 
     def every(self, check: Callable[[RuleModel], Rule]) -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""

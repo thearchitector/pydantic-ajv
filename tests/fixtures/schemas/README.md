@@ -8,8 +8,8 @@ automatic snapshot-approval command.
 
 Review schema changes against the intended rule and the documented schema
 semantics before changing a fixture. A failing comparison is not a reason to copy
-the compiler's output into the expectation. Tests neither execute Ajv nor embed a
-second schema validator/compiler to derive expected results.
+the compiler's output into the expectation. These tests neither execute Ajv nor embed
+a second schema validator/compiler to derive expected results.
 
 The reference patterns use JSON Schema 2020-12 applicators and numeric constraints,
 Ajv's documented [`$data` references](https://ajv.js.org/guide/combining-schemas.html#data-reference),
@@ -39,9 +39,14 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   of its own predicates: `1/high` is the same item's `high`, and an item that
   omits `high` is checked with its default, 10. The default `ranges` holds an
   item with `low` 11, so omitting `ranges` always fails.
+- `in_values.json` reads each operand of the `inValues` keyword from the first case
+  whose `if` holds: a `path` into the rule's subject, or the `const` default when the
+  field is omitted. `each` reads its `value` from every item found there. A keyword
+  with an operand that no case reads is skipped.
 - Independent rules remain separate required checks, never alternative branches.
 - Annotations are explicit output contracts, including cleaned documentation,
   omitted error messages, empty overrides, and literal escaped interpolation text.
 
 Native Python tests independently assert payload acceptance, rejection, diagnostics,
-and input preservation. Node and Ajv are not development or CI dependencies.
+and input preservation. `js/test.js` runs the custom keywords with Ajv, against schemas
+exported from `tests/keyword_cases.py` and the payloads Pydantic judges there.
