@@ -130,7 +130,7 @@ class RuleModel(Reference[Any]):
     def __getattr__(self, name: str) -> RuleModel:
         if name.startswith("_"):
             raise AttributeError(name)
-        if not is_model(self._shape.concrete()):
+        if name != self._shape.discriminator and not is_model(self._shape.concrete()):
             raise RuleDefinitionError(
                 "Attribute access requires a model; use indexing for containers"
             )
