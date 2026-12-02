@@ -1,11 +1,16 @@
-/** Keyword tests, each given the values of its two operands. */
+const has = (entries, { value }) => entries.some((entry) => entry.value === value);
+
+/** Keywords, each finding the failing entries among those of its two operands. */
 const keywords = {
   inValues: {
-    test: (subject, values) => values.includes(subject),
+    failing: (subject, values) => subject.filter((entry) => !has(values, entry)),
     message: "must be equal to one of the referenced values",
   },
   disjointValues: {
-    test: (left, right) => !left.some((value) => right.includes(value)),
+    failing: (left, right) => [
+      ...left.filter((entry) => has(right, entry)),
+      ...right.filter((entry) => has(left, entry)),
+    ],
     message: "must NOT share values with the referenced values",
   },
 };
@@ -27,7 +32,16 @@ const ancestor = ({ root, keys }, up) => {
   return { root, keys: above, value: read(root, above) };
 };
 
-/** A function reading the first case of a source that holds at a location, if any does. */
+/** The entries of a value, which are its items if it is an array. */
+const entriesOf = ({ value, keys }) =>
+  Array.isArray(value)
+    ? value.map((item, index) => ({ value: item, keys: keys && [...keys, index] }))
+    : [{ value, keys }];
+
+/**
+ * A function reading the entries of the first case of a source that holds at a
+ * location, if any does. Those below the location have their own.
+ */
 function compileSource(ajv, cases) {
   const readers = cases.map(({ if: condition = true, up, path, const: constant, each }) => {
     const holds = ajv.compile(condition);
@@ -35,9 +49,10 @@ function compileSource(ajv, cases) {
     return (item) => {
       const at = up ? ancestor(item, up) : item;
       if (!holds(at.value)) return undefined;
-      if (!path) return { value: constant };
+      if (!path) return entriesOf({ value: constant });
       const found = { ...at, value: read(at.value, path), keys: [...at.keys, ...path] };
-      return items ? { value: items(found) } : found;
+      const entries = items ? items(found) : entriesOf(found);
+      return up ? entries.map(({ value }) => ({ value })) : entries;
     };
   });
   return (at) => {
@@ -54,36 +69,37 @@ function compileEach(ajv, { value, where = true }) {
   return ({ root, keys, value: items }) =>
     // A dictionary's items are its keys.
     (Array.isArray(items) ? items : Object.keys(items)).flatMap((item, index) => {
-      const at = { root, keys: [...keys, index], value: item };
+      const at = { root, keys: [...keys, Array.isArray(items) ? index : item], value: item };
       const context = {
         instancePath: pointer(at.keys),
         parentData: items,
         parentDataProperty: index,
         rootData: root,
       };
-      const found = included(item, context) && source(at);
-      return found ? found.value : [];
+      return (included(item, context) && source(at)) || [];
     });
 }
 
 /** Adds the keywords pydantic-ajv exports to an Ajv instance, and returns it. */
 export function addKeywords(ajv) {
-  for (const [keyword, { test, message }] of Object.entries(keywords)) {
+  for (const [keyword, { failing, message }] of Object.entries(keywords)) {
     ajv.addKeyword({
       keyword,
       schemaType: "array",
       compile(operands) {
-        const outer = operands[0].some(({ up }) => up);
         const [left, right] = operands.map((cases) => compileSource(ajv, cases));
         return function validate(value, { instancePath, rootData }) {
           const at = { value, keys: segments(instancePath), root: rootData };
-          const subject = left(at);
-          const values = right(at);
-          if (!subject || !values || test(subject.value, values.value)) return true;
-          // As with Ajv's own keywords, the error is at the value that failed.
-          const path = pointer((!outer && subject.keys) || at.keys);
-          validate.errors = [{ keyword, instancePath: path, message, params: {} }];
-          return false;
+          const operandEntries = [left(at), right(at)];
+          if (operandEntries.includes(undefined)) return true;
+          // As with Ajv's own keywords, each error is at the value that failed.
+          validate.errors = failing(...operandEntries).map(({ value: failed, keys }) => ({
+            keyword,
+            instancePath: pointer(keys ?? at.keys),
+            message,
+            params: { value: failed },
+          }));
+          return validate.errors.length === 0;
         };
       },
     });
