@@ -37,11 +37,12 @@ function compileSource(ajv, cases) {
   };
 }
 
-function compileEach(ajv, { value }) {
+function compileEach(ajv, { value, where = true }) {
   const source = compileSource(ajv, value);
+  const included = ajv.compile(where);
   return (at) =>
     at.value.flatMap((item, index) => {
-      const found = source({ ...at, value: item, keys: [...at.keys, index] });
+      const found = included(item) && source({ ...at, value: item, keys: [...at.keys, index] });
       return found ? found.value : [];
     });
 }

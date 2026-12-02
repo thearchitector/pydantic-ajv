@@ -40,7 +40,7 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         (lambda x: x.value.every(lambda v: v > 0), "require an array"),
         (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
         (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
-        (lambda x: x.values.every(lambda v: v), "every requires a function"),
+        (lambda x: x.values.every(lambda v: v), "every and where require a function"),
     ],
     ids=[
         "array_subject",

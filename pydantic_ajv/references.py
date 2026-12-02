@@ -6,7 +6,18 @@ from enum import StrEnum
 from functools import reduce
 from operator import or_
 from types import UnionType
-from typing import Annotated, Any, Literal, TypeGuard, Union, cast, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    Protocol,
+    TypeGuard,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    runtime_checkable,
+)
 
 from pydantic import (
     AfterValidator,
@@ -601,12 +612,24 @@ class Narrowing:
         return alternatives[0] if len(alternatives) == 1 else {"anyOf": alternatives}
 
 
+@runtime_checkable
+class Check(Protocol):
+    """What a node does for the references it is built from."""
+
+    def resolve(self, instance: BaseModel) -> bool: ...
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue: ...
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Each:
     """A value of every array item that has one, flattening values that are arrays."""
 
     collection: Reference[Any]
     value: Reference[Any]
+    where: Check | None = None
 
     @property
     def shape(self) -> TypeShape:
@@ -620,6 +643,8 @@ class Each:
     def gather(self, items: Collection[Any]) -> list[Any]:
         values: list[Any] = []
         for item in items:
+            if self.where is not None and not self.where.resolve(item):
+                continue
             value = self.value._resolve(item)
             if isinstance(value, PydanticUndefinedType):
                 continue
@@ -635,7 +660,10 @@ class Each:
         item: JsonSchemaValue,
         outer: tuple[Each, ...],
     ) -> JsonSchemaValue:
-        return {"value": self.value._source(handler, item, outer)}
+        return {
+            "value": self.value._source(handler, item, outer),
+            **({} if self.where is None else {"where": self.where.dump(handler, item)}),
+        }
 
 
 @dataclass(frozen=True, slots=True, eq=False)

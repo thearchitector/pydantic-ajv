@@ -54,7 +54,35 @@ class Gathered(BaseModel):
         return x.sections.tables.when(list).column_ids.contains(x.column.when(str))
 
 
+class Filtered(BaseModel):
+    fields_: list[Column] = Field(
+        alias="fields",
+        default=[
+            Column(fieldId="text", type_config=TextType(type="text")),
+            Column(fieldId="owner", type_config=UserType(type="user")),
+        ],
+    )
+    owner: str | None = None
+    single: str | None = None
+
+    @rule
+    @classmethod
+    def owner_is_user(cls, x: RuleModel) -> Rule:
+        users = x.fields_.where(lambda f: f.type_config.type == "user")
+        return x.owner.when(str).in_(users.field_id)
+
+    @rule
+    @classmethod
+    def single_is_single(cls, x: RuleModel) -> Rule:
+        singles = x.fields_.where(
+            lambda f: (f.multi == False) & (f.field_id != "reserved")
+        )
+        return x.single.when(str).in_(singles.field_id)
+
+
 type Case = tuple[type[BaseModel], list[object], list[object]]
+
+USER = {"fieldId": "a", "type_config": {"type": "user"}, "multi": True}
 
 CASES: list[Case] = [
     (
@@ -83,7 +111,23 @@ CASES: list[Case] = [
             {"column": "a"},
             {"column": "a", "sections": [{}, {"tables": [{"column_ids": ["b"]}]}]},
         ],
-    )
+    ),
+    (
+        Filtered,
+        [
+            {"owner": "owner"},
+            {"owner": "a", "fields": [USER]},
+            {"single": "b", "fields": [USER, {"fieldId": "b"}]},
+            {"single": "name", "fields": [{}]},
+        ],
+        [
+            {"owner": "text"},
+            {"owner": "a", "fields": [{"fieldId": "a"}]},
+            {"owner": "a", "fields": []},
+            {"single": "b", "fields": [{"fieldId": "b", "multi": True}]},
+            {"single": "reserved", "fields": [{"fieldId": "reserved"}]},
+        ],
+    ),
 ]
 
 if __name__ == "__main__":

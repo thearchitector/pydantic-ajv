@@ -41,7 +41,8 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   item with `low` 11, so omitting `ranges` always fails.
 - `in_values.json` reads each operand of the `inValues` keyword from the first case
   whose `if` holds: a `path` into the rule's subject, or the `const` default when the
-  field is omitted. `each` reads its `value` from every item found there. A keyword
+  field is omitted. `each` reads its `value` from every item found there, skipping
+  items its `where` schema rejects. A keyword
   with an operand that no case reads is skipped.
 - Independent rules remain separate required checks, never alternative branches.
 - Annotations are explicit output contracts, including cleaned documentation,

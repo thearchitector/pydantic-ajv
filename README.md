@@ -63,6 +63,7 @@ In a rule method, `x` refers to the model's fields:
 | Fixed membership | `.in_(list_or_tuple)`  | `x.status.in_(["draft", "published"])`    |
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
 | Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
+| Filtered items   | `.where(function)`     | `x.users.where(lambda u: u.age > 17).id`  |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -288,6 +289,10 @@ class Report(BaseModel):
 
 Report(tables=[Table(columns=[Column(id="name")])], sort_by="name")
 ```
+
+Filter the items first with `.where()` and a function like `.every()`'s, such as
+`x.owner.in_(x.fields.where(lambda f: f.type == "user").id)`. As in any rule, a check
+on a missing or unselected value passes, so it keeps the item.
 
 Use brackets for fields whose names collide with helpers, such as
 `x.tables["contains"]`. These rules export as custom keywords, so Ajv consumers must

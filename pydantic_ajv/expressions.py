@@ -143,8 +143,8 @@ class RuleModel(Reference[Any]):
             )
         return self[name]
 
-    def _gather(self, value: RuleModel) -> RuleModel:
-        each = Each(self, value)
+    def _gather(self, value: RuleModel, where: Node | None = None) -> RuleModel:
+        each = Each(self, value, where)
         return RuleModel._new(each.shape, each=each)
 
     def _mapped(self, change: Callable[[RuleModel], RuleModel]) -> RuleModel:
@@ -231,10 +231,20 @@ class RuleModel(Reference[Any]):
 
     def every(self, check: Callable[[RuleModel], Rule]) -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""
-        result = check(RuleModel._new(self._shape.item()))
+        return Rule(Every(self, self._item_rule(check)[1]))
+
+    def where(self, check: Callable[[RuleModel], Rule]) -> RuleModel:
+        """The items, as gathered values, for which the rule ``check`` returns holds."""
+        return self._gather(*self._item_rule(check))
+
+    def _item_rule(self, check: Callable[[RuleModel], Rule]) -> tuple[RuleModel, Node]:
+        item = RuleModel._new(self._shape.item())
+        result = check(item)
         if not isinstance(result, Rule):
-            raise RuleDefinitionError("every requires a function that returns a Rule")
-        return Rule(Every(self, result.node))
+            raise RuleDefinitionError(
+                "every and where require a function that returns a Rule"
+            )
+        return item, result.node
 
     @definition("unique_by requires a string property name")
     def unique_by(self, property_name: PropertyName) -> Rule:
