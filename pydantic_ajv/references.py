@@ -334,6 +334,18 @@ class ModelStep:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class TagStep(ContainerStep):
+    """A tagged union's tag, which every alternative has under one alias."""
+
+    member: ModelStep
+
+    def exported_key(self, handler: GetJsonSchemaHandler) -> str | int:
+        key = self.member.exported_key(handler)
+        assert key is not None
+        return key
+
+
 def field_validator(model: type[BaseModel], key: str) -> SchemaValidator | None:
     """A validator for one model field alone, without the model's own validators.
 
@@ -595,6 +607,16 @@ class Reference[T]:
         return tuple(step.key for step in self._steps)
 
     def _child(self, key: str | int) -> tuple[TypeShape, tuple[Step, ...]]:
+        models = [TypeShape(a).annotation for a in self._shape.alternatives]
+        if key == self._shape.discriminator and len(models) > 1:
+            members = [
+                ModelStep(key, model, model.model_fields[key])
+                for model in models
+                if is_model(model)
+            ]
+            if len(members) == len(models):
+                shape = TypeShape(reduce(or_, (m.field.annotation for m in members)))
+                return shape, (*self._steps, TagStep(key, members[0]))
         annotation = self._shape.concrete()
         if is_model(annotation):
             if not isinstance(key, str) or key not in annotation.model_fields:
@@ -750,11 +772,7 @@ class Projection:
             raise RuleDefinitionError(
                 "unique_by requires one concrete object item type"
             )
-        item = items[0]
-        if key == item.discriminator:
-            # Every alternative of a tagged union has the tag, under one alias.
-            item = TypeShape(item.alternatives[0])
-        shape, steps = Reference[object](item)._child(key)
+        shape, steps = Reference[object](items[0])._child(key)
         require_shape(shape, SCALARS, "unique_by requires primitive property values")
         return cls(steps[0])
 

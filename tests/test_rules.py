@@ -290,6 +290,47 @@ def test_unique_by_union_tag() -> None:
     assert then["properties"]["items"]["uniqueItemProperties"] == ["itemKind"]
 
 
+def test_union_tag() -> None:
+    class Number(BaseModel):
+        kind: Literal["integer", "float"] = Field(alias="itemKind")
+
+    class Text(BaseModel):
+        kind: Literal["text"] = Field(alias="itemKind")
+
+    class Holder(BaseModel):
+        item: Annotated[Number | Text, Field(discriminator="kind")]
+        optional: Annotated[Number | Text | None, Field(discriminator="kind")] = None
+
+        @rule
+        @classmethod
+        def not_float(cls, x: RuleModel) -> Rule:
+            return x.item.kind != "float"
+
+        @rule
+        @classmethod
+        def optional_text(cls, x: RuleModel) -> Rule:
+            with pytest.raises(RuleDefinitionError, match="requires narrowing"):
+                _ = x.optional.kind
+            return x.optional.when(Number | Text).kind == "text"
+
+    number, text = {"itemKind": "float"}, {"itemKind": "text"}
+    assert_native(
+        Holder,
+        [
+            {"item": text},
+            {"item": {"itemKind": "integer"}},
+            {"item": number},
+            {"item": text, "optional": text},
+            {"item": text, "optional": number},
+            {"item": text, "optional": None},
+        ],
+        [True, True, False, True, False, True],
+    )
+    then = rule_annotations(Holder, "not_float")["then"]
+    tag = then["properties"]["item"]["properties"]["itemKind"]
+    assert tag == {"not": {"const": "float"}}
+
+
 def test_every() -> None:
     class Range(BaseModel):
         low: int

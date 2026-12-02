@@ -211,6 +211,9 @@ Order(fulfillment=Delivery(kind="delivery", distance=12))
 Order(fulfillment=Pickup(kind="pickup", store="downtown"))
 ```
 
+The tag itself needs no narrowing: `x.fulfillment.kind == "delivery"` reads it from
+every variant.
+
 For nullable models or containers, select the non-null type before traversing:
 `x.budget.when(Budget).limit > 0` or `x.costs.when(dict)["total"] > 0`.
 Use runtime types such as `dict` as targets.
