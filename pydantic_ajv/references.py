@@ -1,11 +1,13 @@
 """Typed model references, structural traversal, and local narrowing guards."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import reduce
 from operator import or_
-from types import UnionType
+from types import MappingProxyType, UnionType
 from typing import (
     Annotated,
     Any,
@@ -79,11 +81,15 @@ __all__ = [
     "ScalarOperand",
     "Schema",
     "SchemaScope",
+    "Scope",
     "Step",
     "TypeShape",
+    "UnboundReference",
     "absent",
     "at",
+    "bound",
     "conjunction",
+    "entered",
     "is_model",
     "lookup",
     "require_shape",
@@ -239,6 +245,15 @@ class TypeShape:
                 )
             items.extend(TypeShape(arg) for arg in args if arg is not Ellipsis)
         return tuple(items)
+
+    def keys(self) -> TypeShape:
+        """The key type of a dictionary."""
+        annotation = self.concrete()
+        if get_origin(annotation) not in (dict, Mapping):
+            raise RuleDefinitionError(
+                "keys requires a typed dictionary; narrow unions with .when()"
+            )
+        return TypeShape(get_args(annotation)[0])
 
     def item(self) -> TypeShape:
         """The one item type of an array whose items all share it."""
@@ -506,6 +521,52 @@ class Data:
         return {"$data": str(len(subject.path)) + ("/" + pointer if self.path else "")}
 
 
+class Scope:
+    """The root of references to one array item, or None for the model itself."""
+
+
+class UnboundReference(RuleDefinitionError):
+    """An outer value that isn't known, such as when checking a default."""
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    """A scope being exported, and how many JSON keys its items are below the root."""
+
+    scope: Scope | None
+    schema: JsonSchemaValue
+    depth: int
+
+
+# Nested scopes, outermost first: their values in resolve, and their schemas in dump.
+INSTANCES: ContextVar[Mapping[Scope | None, Any]] = ContextVar(
+    "instances", default=MappingProxyType({})
+)
+FRAMES: ContextVar[tuple[Frame, ...]] = ContextVar("frames", default=())
+
+
+@contextmanager
+def assigned[T](variable: ContextVar[T], value: T) -> Iterator[None]:
+    token = variable.set(value)
+    try:
+        yield
+    finally:
+        variable.reset(token)
+
+
+def bound(scope: Scope | None, value: object) -> AbstractContextManager[None]:
+    return assigned(INSTANCES, {**INSTANCES.get(), scope: value})
+
+
+def entered(
+    scope: Scope | None, item: JsonSchemaValue, schema: JsonSchemaValue, path: Path
+) -> AbstractContextManager[None]:
+    """Export an item found one key below a path in the current scope's schema."""
+    frames = FRAMES.get() or (Frame(None, schema, 0),)
+    depth = frames[-1].depth + len(path) + 1
+    return assigned(FRAMES, (*frames, Frame(scope, item, depth)))
+
+
 class SchemaScope:
     """Checks emitted field availability without mutating the base schema."""
 
@@ -643,9 +704,10 @@ class Each:
     def gather(self, items: Collection[Any]) -> list[Any]:
         values: list[Any] = []
         for item in items:
-            if self.where is not None and not self.where.resolve(item):
-                continue
-            value = self.value._resolve(item)
+            with bound(self.value._scope, item):
+                if self.where is not None and not self.where.resolve(item):
+                    continue
+                value = self.value._resolve(item)
             if isinstance(value, PydanticUndefinedType):
                 continue
             if self.value._shape.kinds == {JsonKind.ARRAY}:
@@ -674,6 +736,7 @@ class Reference[T]:
     _steps: tuple[Step, ...] = ()
     _guards: tuple[Narrowing, ...] = ()
     _each: Each | None = None
+    _scope: Scope | None = None
 
     def __post_init__(self) -> None:
         reference_metadata(self._shape, self._steps, self._guards)
@@ -738,6 +801,11 @@ class Reference[T]:
                 if isinstance(items, PydanticUndefinedType)
                 else cast(T, self._each.gather(items))
             )
+        instances = INSTANCES.get()
+        if instances:
+            if self._scope not in instances:
+                raise UnboundReference("An outer value is only known in a whole rule")
+            instance = instances[self._scope]
         if not all(guard.matches(instance) for guard in self._guards):
             return MISSING
         # Model lookup is dynamic; construction has checked the declared shape.
@@ -752,6 +820,11 @@ class Reference[T]:
         """This reference's emitted location and the schemas there."""
         if self._each is not None:
             raise RuleDefinitionError("Gathered values have no single location")
+        frames = FRAMES.get()
+        if self._scope is not (frames[-1].scope if frames else None):
+            raise RuleDefinitionError(
+                "Only in_, contains, and disjoint can use a value from outside the item"
+            )
         keys = [(step, step.exported_key(handler)) for step in self._steps]
         emitted_steps = tuple(step for step, key in keys if key is not None)
         path = tuple(key for _, key in keys if key is not None)
@@ -827,6 +900,13 @@ class Reference[T]:
         """
         if self._each is not None:
             return self._each.collection._source(handler, schema, (self._each, *outer))
+        frames = FRAMES.get()
+        for index, frame in enumerate(frames[:-1]):
+            if frame.scope is self._scope:
+                with assigned(FRAMES, frames[: index + 1]):
+                    cases = self._source(handler, frame.schema, outer)
+                up = frames[-1].depth - frame.depth
+                return [{"up": up, **case} for case in cases]
         data, nodes = self._located(handler, schema)
         read: JsonSchemaValue = {
             "if": self._condition(handler, schema),
@@ -834,12 +914,16 @@ class Reference[T]:
         }
         if outer:
             items = SchemaScope(handler, schema).items(nodes)
-            read["each"] = outer[0].dump(handler, items, outer[1:])
+            with entered(outer[0].value._scope, items, schema, data.path):
+                read["each"] = outer[0].dump(handler, items, outer[1:])
         cases = [read]
         for default in self._defaults(handler, schema):
             value: Any = default.value
-            for each in outer:
-                value = each.gather(value)
+            try:
+                for each in outer:
+                    value = each.gather(value)
+            except UnboundReference:
+                continue
             cases.append({"if": default.condition, "const": to_jsonable_python(value)})
         return cases
 

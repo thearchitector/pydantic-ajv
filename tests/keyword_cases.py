@@ -5,9 +5,10 @@ file for each model's exported schema and validates the same payloads with Ajv.
 """
 
 import json
+from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from pydantic_ajv import NoDataJsonSchema, Rule, RuleModel, rule
 
@@ -39,7 +40,6 @@ class Section(BaseModel):
 class Gathered(BaseModel):
     fields_: list[Column] = Field(alias="fields", default=[Column(fieldId="default")])
     sections: list[Section] = []
-    key_ids: list[str] = []
     overview: str | None = None
     column: str | None = None
 
@@ -104,6 +104,68 @@ class NoOverlap(BaseModel):
     @classmethod
     def keys_not_in_tables(cls, x: RuleModel) -> Rule:
         return x.key_ids.disjoint(x.tables.column_ids) & x.key_ids.disjoint(["id"])
+
+
+class Locale(StrEnum):
+    EN = "en"
+    FR = "fr"
+
+
+class Localized(RootModel[str | dict[Locale, str]]):
+    pass
+
+
+class Named(BaseModel):
+    name: Localized = Localized("unnamed")
+    group: str = "main"
+    tags: list[str] = []
+
+
+class Level(BaseModel):
+    named: list[Named] = []
+    allowed: list[str] = ["main"]
+
+
+class Outer(BaseModel):
+    locale: Locale = Locale.EN
+    level: Level = Level()
+    groups: list[Named] = [Named()]
+    nested: list[Level] = []
+    limited: list[str] = []
+
+    @rule(error="every name needs the default locale")
+    @classmethod
+    def default_locale(cls, x: RuleModel) -> Rule:
+        return x.level.named.every(
+            lambda n: x.locale.in_(n.name.root.when(dict).keys())
+        )
+
+    @rule
+    @classmethod
+    def nested_groups(cls, x: RuleModel) -> Rule:
+        return x.nested.every(
+            lambda level: level.named.every(
+                lambda n: (
+                    n.group.in_(x.groups.group)
+                    & n.group.in_(level.allowed)
+                    & n.tags.disjoint(x.limited)
+                )
+            )
+        )
+
+    @rule
+    @classmethod
+    def limited_tags(cls, x: RuleModel) -> Rule:
+        used = x.groups.where(lambda g: g.group.in_(x.level.allowed))
+        return x.limited.every(lambda tag: tag.in_(used.tags))
+
+
+class Wrapped(BaseModel):
+    outers: dict[str, Outer]
+
+
+def localized(*locales: str) -> object:
+    return {"named": [{"name": dict.fromkeys(locales, "x")}]}
 
 
 type Case = tuple[type[BaseModel], list[object], list[object]]
@@ -179,6 +241,40 @@ CASES: list[Case] = [
             {"key_ids": ["b", "a"], "tables": [{"column_ids": ["a"]}]},
             {"key_ids": ["id"]},
         ],
+    ),
+    (
+        Outer,
+        [
+            {},
+            {"level": localized("en", "fr")},
+            {"locale": "fr", "level": localized("fr")},
+            {"locale": "fr", "level": {"named": [{"name": "plain"}, {}]}},
+            {"nested": [{}, {"named": [{}]}]},
+            {
+                "groups": [{"group": "a"}],
+                "nested": [{"allowed": ["a"], "named": [{"group": "a"}]}],
+            },
+            {"limited": ["t"], "groups": [{"tags": ["t"]}]},
+        ],
+        [
+            {"level": localized("fr")},
+            {"level": localized()},
+            {"locale": "fr", "level": localized("en")},
+            {"nested": [{}, {"named": [{}, {"group": "a"}]}]},
+            {"groups": [{"group": "a"}], "nested": [{"named": [{"group": "a"}]}]},
+            {"groups": [], "nested": [{"named": [{}]}]},
+            {
+                "groups": [{"tags": ["t"]}],
+                "limited": ["t"],
+                "nested": [{"named": [{"tags": ["u", "t"]}]}],
+            },
+            {"limited": ["t"], "groups": [{"tags": ["t"], "group": "a"}]},
+        ],
+    ),
+    (
+        Wrapped,
+        [{"outers": {"a/b~": {"locale": "fr", "level": localized("fr")}}}],
+        [{"outers": {"a/b~": {"locale": "fr", "level": localized("en")}}}],
     ),
 ]
 

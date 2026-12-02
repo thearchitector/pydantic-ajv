@@ -66,6 +66,7 @@ In a rule method, `x` refers to the model's fields:
 | Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
 | Filtered items   | `.where(function)`     | `x.users.where(lambda u: u.age > 17).id`  |
 | No shared values | `.disjoint(array)`     | `x.admins.id.disjoint(x.guests.id)`       |
+| Dictionary keys  | `.keys()`              | `x.locale.in_(x.titles.keys())`           |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -256,9 +257,14 @@ class Schedule(BaseModel):
 Schedule(ranges=[Range(low=1, high=2), Range(low=3)], labels=["morning"])
 ```
 
-Inside the function, reference only the item: the item is the rule's root, so
-its own defaults apply and its fields compare with each other. Narrow nullable
-arrays with `.when(list)`. Fixed-length tuples aren't supported.
+Inside the function, the item is the rule's root, so its own defaults apply and its
+fields compare with each other. Narrow nullable arrays with `.when(list)`.
+Fixed-length tuples aren't supported.
+
+Only `.in_()`, `.contains()`, and `.disjoint()` can also use values from outside the
+item, as in `x.items.every(lambda i: i.region.in_(x.regions))`. Other checks of an
+outer value fail to export. Such rules need [custom
+keywords](#check-against-values-in-an-array-of-objects) in Ajv.
 
 ## Check against values in an array of objects
 
@@ -298,6 +304,9 @@ on a missing or unselected value passes, so it keeps the item.
 
 `.disjoint()` requires that two arrays, gathered or not, share no value:
 `x.admins.id.disjoint(x.guests.id)`.
+
+`.keys()` gathers a dictionary's keys, such as
+`x.default_locale.in_(x.title.when(dict).keys())`.
 
 Use brackets for fields whose names collide with helpers, such as
 `x.tables["contains"]`. These rules export as custom keywords, so Ajv consumers must

@@ -31,8 +31,10 @@ from .references import (
     Projection,
     Reference,
     RuleDefinitionError,
+    Scope,
     Step,
     TypeShape,
+    bound,
     is_model,
 )
 from .validation import (
@@ -55,7 +57,8 @@ class Rule:
     error: str | None = None
 
     def resolve(self, instance: BaseModel) -> bool:
-        return self.node.resolve(instance)
+        with bound(None, instance):
+            return self.node.resolve(instance)
 
     def dump(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
@@ -113,6 +116,7 @@ class RuleModel(Reference[Any]):
         steps: tuple[Step, ...] = (),
         guards: tuple[Narrowing, ...] = (),
         each: Each | None = None,
+        scope: Scope | None = None,
     ) -> RuleModel:
         symbolic = RuleModel
         if is_model(shape.annotation):
@@ -129,7 +133,11 @@ class RuleModel(Reference[Any]):
                     },
                 )
             symbolic = cls._model_types[model]
-        return symbolic(shape, steps, guards, each)
+        return symbolic(shape, steps, guards, each, scope)
+
+    @classmethod
+    def _item(cls, shape: TypeShape) -> RuleModel:
+        return cls._new(shape, scope=Scope())
 
     def __getattr__(self, name: str) -> RuleModel:
         if name.startswith("_"):
@@ -160,16 +168,19 @@ class RuleModel(Reference[Any]):
         if each is not None and each.value._shape == each.item_shape:
             return self._mapped(lambda value: value[key])
         if isinstance(key, str) and self._shape.kinds == {JsonKind.ARRAY}:
-            return self._gather(RuleModel._new(self._shape.item())[key])
+            return self._gather(RuleModel._item(self._shape.item())[key])
+        if each is not None:
+            raise RuleDefinitionError("Gathered values have no single item")
         shape, steps = Reference._child(self, key)
-        return RuleModel._new(shape, steps, self._guards)
+        return RuleModel._new(shape, steps, self._guards, scope=self._scope)
 
     def when(self, target: object) -> RuleModel:
         if self._each is not None:
             return self._mapped(lambda value: value.when(target))
         shape, targets = self._shape.select(target)
         guard = Narrowing(self, targets)
-        return RuleModel._new(shape, self._steps, (*self._guards, guard))
+        guards = (*self._guards, guard)
+        return RuleModel._new(shape, self._steps, guards, scope=self._scope)
 
     def __bool__(self) -> bool:
         raise RuleDefinitionError("Compare a reference to construct a rule")
@@ -233,14 +244,20 @@ class RuleModel(Reference[Any]):
 
     def every(self, check: Callable[[RuleModel], Rule]) -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""
-        return Rule(Every(self, self._item_rule(check)[1]))
+        item, node = self._item_rule(check)
+        assert item._scope is not None
+        return Rule(Every(self, item._scope, node))
+
+    def keys(self) -> RuleModel:
+        """The keys of a dictionary, as gathered values."""
+        return self._gather(RuleModel._item(self._shape.keys()))
 
     def where(self, check: Callable[[RuleModel], Rule]) -> RuleModel:
         """The items, as gathered values, for which the rule ``check`` returns holds."""
         return self._gather(*self._item_rule(check))
 
     def _item_rule(self, check: Callable[[RuleModel], Rule]) -> tuple[RuleModel, Node]:
-        item = RuleModel._new(self._shape.item())
+        item = RuleModel._item(self._shape.item())
         result = check(item)
         if not isinstance(result, Rule):
             raise RuleDefinitionError(

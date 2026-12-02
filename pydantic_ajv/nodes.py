@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations, product
@@ -31,7 +32,11 @@ from .references import (
     ScalarOperand,
     Schema,
     SchemaScope,
+    Scope,
+    UnboundReference,
+    bound,
     conjunction,
+    entered,
     lookup,
     scalar_operand,
     uniqueness_inputs,
@@ -421,7 +426,10 @@ def membership(
     subject: Operand[Primitive],
     collection: Reference[PrimitiveArray] | LiteralValue[LiteralCollection],
 ) -> Node:
-    if isinstance(collection, Reference) and collection._each is not None:
+    if isinstance(collection, Reference) and (
+        collection._each is not None
+        or (isinstance(subject, Reference) and subject._scope is not collection._scope)
+    ):
         return InValues(subject, collection)
     return Membership(subject, collection)
 
@@ -505,14 +513,19 @@ class Every(Node):
     """A node, built from an item reference, that holds for every item of an array."""
 
     collection: Reference[PrimitiveArray | ObjectCollection]
+    scope: Scope
     node: Node
 
     def __post_init__(self) -> None:
-        every_inputs(self.collection, self.node)
+        every_inputs(self.collection, self.scope, self.node)
 
     def holds(self, items: PrimitiveArray | ObjectCollection) -> bool:
-        # The item node reads each item as its root, whatever its type.
-        return all(self.node.resolve(cast(BaseModel, item)) for item in items)
+        for item in items:
+            with bound(self.scope, item):
+                # The item node reads each item as its root, whatever its type.
+                if not self.node.resolve(cast(BaseModel, item)):
+                    return False
+        return True
 
     def resolve(self, instance: BaseModel) -> bool:
         items = self.collection._resolve(instance)
@@ -522,24 +535,28 @@ class Every(Node):
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> JsonSchemaValue:
         data, nodes = self.collection._located(handler, schema)
-        item = self.node.dump(handler, SchemaScope(handler, schema).items(nodes))
+        items = SchemaScope(handler, schema).items(nodes)
+        with entered(self.scope, items, schema, data.path):
+            item = self.node.dump(handler, items)
         branches: list[JsonSchemaValue] = [
             {
                 "if": self.collection._condition(handler, schema),
                 "then": data.constrain({"type": "array", "items": item}),
             }
         ]
-        branches.extend(
-            {"if": case.condition, "then": False}
-            for case in self.collection._defaults(handler, schema)
-            if not self.holds(case.value)
-        )
+        for case in self.collection._defaults(handler, schema):
+            # A default checked against an outer value isn't known until validation.
+            with suppress(UnboundReference):
+                if not self.holds(case.value):
+                    branches.append({"if": case.condition, "then": False})
         return branches[0] if len(branches) == 1 else {"allOf": branches}
 
 
-@definition("every requires an array reference and a node")
+@definition("every requires an array reference, a scope, and a node")
 def every_inputs(
-    collection: InstanceOf[Reference[object]], node: InstanceOf[Node]
+    collection: InstanceOf[Reference[object]],
+    scope: InstanceOf[Scope],
+    node: InstanceOf[Node],
 ) -> None:
     collection._shape.item()
 

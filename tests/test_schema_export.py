@@ -254,6 +254,62 @@ def test_gathered_values_need_a_keyword(
         Gathered.model_json_schema()
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        lambda x: x.groups.every(lambda g: g.size < x.limit),
+        lambda x: x.groups.every(lambda g: x.limit > 0),
+        lambda x: x.groups.every(lambda g: x.groups.every(lambda h: h.size > 0)),
+        lambda x: x.groups.every(
+            lambda g: x.limit.in_(x.groups.where(lambda h: h.size.in_(g.sizes)).size)
+        ),
+    ],
+    ids=["comparison", "outer_only", "every", "where_between"],
+)
+def test_outer_values_need_a_keyword(expression: Callable[[RuleModel], Rule]) -> None:
+    class Group(BaseModel):
+        size: int = 1
+        sizes: list[int] = []
+
+    class Outer(BaseModel):
+        groups: list[Group]
+        limit: int
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    assert Outer(groups=[], limit=1)
+    with pytest.raises(RuleDefinitionError, match="from outside the item"):
+        Outer.model_json_schema()
+
+
+def test_outer_values_with_unknown_defaults_are_skipped() -> None:
+    class Group(BaseModel):
+        name: str
+
+    class Outer(BaseModel):
+        names: list[str] = ["b"]
+        groups: list[Group] = [Group(name="a")]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return x.groups.every(lambda g: g.name.in_(x.names))
+
+        @rule
+        @classmethod
+        def filtered(cls, x: RuleModel) -> Rule:
+            named = x.groups.where(lambda g: g.name.in_(x.names))
+            return named.name.contains("a")
+
+    every, filtered = Outer.model_json_schema()["allOf"]
+    # Omitting groups leaves both rules unchecked: they depend on the document's names.
+    assert "allOf" not in every
+    assert [set(case) for case in filtered["inValues"][1]] == [{"if", "path", "each"}]
+
+
 def test_no_data_export() -> None:
     class Positive(BaseModel):
         low: int

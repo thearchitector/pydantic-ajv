@@ -41,6 +41,13 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
         (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
         (lambda x: x.values.every(lambda v: v), "every and where require a function"),
+        (lambda x: x.nested.where(lambda v: v.contains(1))[0] > 0, "no single item"),
+        (
+            lambda x: x.values.where(lambda v: v > 0).in_([1]),
+            "Membership subjects must be JSON primitives",
+        ),
+        (lambda x: x.values.disjoint(x.value), "Membership requires an array"),
+        (lambda x: x.value.in_(x.values.keys()), "keys requires a typed dictionary"),
     ],
     ids=[
         "array_subject",
@@ -53,6 +60,10 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "every_nullable",
         "every_fixed_tuple",
         "every_non_rule",
+        "gathered_index",
+        "gathered_subject",
+        "disjoint_scalar",
+        "keys_of_array",
     ],
 )
 def test_invalid_operand_shapes(
