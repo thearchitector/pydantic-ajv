@@ -1,11 +1,14 @@
 """Typed model references, structural traversal, and local narrowing guards."""
 
-from collections.abc import Collection, Mapping, Sequence
+import json
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import reduce
 from operator import or_
-from types import UnionType
+from types import MappingProxyType, UnionType
 from typing import Annotated, Any, Literal, TypeGuard, Union, cast, get_args, get_origin
 
 from pydantic import (
@@ -42,6 +45,7 @@ from .validation import (
 __all__ = [
     "MISSING",
     "NUMERIC",
+    "OUTSIDE",
     "SCALARS",
     "ArrayOperand",
     "ContainerStep",
@@ -66,11 +70,18 @@ __all__ = [
     "ScalarOperand",
     "Schema",
     "SchemaScope",
+    "Scope",
     "Step",
     "TypeShape",
+    "UnboundReference",
     "absent",
     "at",
+    "bound",
     "conjunction",
+    "deciding",
+    "enclosing",
+    "entered",
+    "holds",
     "is_model",
     "lookup",
     "require_shape",
@@ -468,11 +479,18 @@ def at(path: Path, leaf: Schema, *, required: bool = False) -> Schema:
 
 @dataclass(frozen=True, slots=True)
 class Data:
-    """One emitted JSON location, with relative $data addressing."""
+    """One emitted JSON location, with relative $data addressing.
+
+    A location in an enclosing scope is ``up`` JSON keys above the root of the scope
+    being exported. A schema there can't constrain it, only read it with ``$data``.
+    """
 
     path: Path
+    up: int = 0
 
     def constrain(self, leaf: Schema) -> Schema:
+        if self.up:
+            raise RuleDefinitionError(OUTSIDE)
         return at(self.path, leaf)
 
     def present(self) -> Schema:
@@ -482,7 +500,120 @@ class Data:
         pointer = "/".join(
             str(key).replace("~", "~0").replace("/", "~1") for key in self.path
         )
-        return {"$data": str(len(subject.path)) + ("/" + pointer if self.path else "")}
+        levels = len(subject.path) + self.up
+        return {"$data": str(levels) + ("/" + pointer if self.path else "")}
+
+    def item(self) -> "Data":
+        """An item of the array here."""
+        return Data((*self.path, 0), self.up)
+
+
+OUTSIDE = "A value from outside an item can only be compared with a value of the item"
+
+
+class Scope:
+    """The root of references to one array item, or None for the model itself."""
+
+
+class UnboundReference(RuleDefinitionError):
+    """An outer value that isn't known, such as when checking a default."""
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    """A scope being exported, and how many JSON keys its items are below the root."""
+
+    scope: Scope | None
+    schema: JsonSchemaValue
+    depth: int
+
+
+class Undecided(Exception):
+    """A dump asked about a condition that an enclosing scope's dump hasn't decided."""
+
+    def __init__(self, level: int, condition: Schema) -> None:
+        super().__init__(level, condition)
+        self.level = level
+        self.condition = condition
+
+
+# Nested scopes, outermost first: their values in resolve, and their schemas in dump.
+INSTANCES: ContextVar[Mapping[Scope | None, Any]] = ContextVar(
+    "instances", default=MappingProxyType({})
+)
+FRAMES: ContextVar[tuple[Frame, ...]] = ContextVar("frames", default=())
+# Whether each condition asked about holds, by the scope's level and the condition.
+DECIDED: ContextVar[Mapping[tuple[int, str], bool]] = ContextVar(
+    "decided", default=MappingProxyType({})
+)
+
+
+@contextmanager
+def assigned[T](variable: ContextVar[T], value: T) -> Iterator[None]:
+    token = variable.set(value)
+    try:
+        yield
+    finally:
+        variable.reset(token)
+
+
+def bound(scope: Scope | None, value: object) -> AbstractContextManager[None]:
+    return assigned(INSTANCES, {**INSTANCES.get(), scope: value})
+
+
+def entered(
+    scope: Scope | None, item: JsonSchemaValue, schema: JsonSchemaValue, path: Path
+) -> AbstractContextManager[None]:
+    """Export an item found one key below a path in the current scope's schema."""
+    frames = FRAMES.get() or (Frame(None, schema, 0),)
+    depth = frames[-1].depth + len(path) + 1
+    return assigned(FRAMES, (*frames, Frame(scope, item, depth)))
+
+
+@contextmanager
+def enclosing(level: int) -> Iterator[JsonSchemaValue]:
+    """Export as the enclosing scope at a level, whose schema this yields."""
+    frames = FRAMES.get()
+    with assigned(FRAMES, frames[: level + 1]):
+        yield frames[level].schema
+
+
+def holds(level: int, condition: Schema) -> bool:
+    """Whether a condition holds in the scope at a level, as that scope's dump decides.
+
+    An item's schema can't check a value outside the item, so the scope that holds
+    the value does, and exports the item for each outcome.
+    """
+    if isinstance(condition, bool):
+        return condition
+    decided = DECIDED.get()
+    key = (level, json.dumps(condition, sort_keys=True))
+    if key not in decided:
+        raise Undecided(level, condition)
+    return decided[key]
+
+
+def deciding(dump: Callable[[], JsonSchemaValue]) -> JsonSchemaValue:
+    """The dump of the scope being exported, for each outcome of what ``holds`` asks."""
+    level = max(len(FRAMES.get()) - 1, 0)
+    try:
+        return dump()
+    except Undecided as undecided:
+        if undecided.level != level:
+            raise
+        key = (level, json.dumps(undecided.condition, sort_keys=True))
+        outcomes: list[JsonSchemaValue] = []
+        for outcome in (True, False):
+            with assigned(DECIDED, {**DECIDED.get(), key: outcome}):
+                outcomes.append(deciding(dump))
+        then, otherwise = outcomes
+        if then == otherwise:
+            return then
+        return {
+            "if": undecided.condition,
+            **({"then": then} if then else {}),
+            **({"else": otherwise} if otherwise else {}),
+        }
 
 
 class SchemaScope:
@@ -598,6 +729,7 @@ class Reference[T]:
     _shape: TypeShape
     _steps: tuple[Step, ...] = ()
     _guards: tuple[Narrowing, ...] = ()
+    _scope: Scope | None = None
 
     def __post_init__(self) -> None:
         reference_metadata(self._shape, self._steps, self._guards)
@@ -654,18 +786,43 @@ class Reference[T]:
         return shape, (*self._steps, step)
 
     def _resolve(self, instance: BaseModel) -> T | PydanticUndefinedType:
+        instances = INSTANCES.get()
+        if instances:
+            if self._scope not in instances:
+                raise UnboundReference("An outer value is only known in a whole rule")
+            instance = instances[self._scope]
         if not all(guard.matches(instance) for guard in self._guards):
             return MISSING
         # Model lookup is dynamic; construction has checked the declared shape.
         return cast(T | PydanticUndefinedType, lookup(instance, self._path))
 
+    def _level(self) -> int | None:
+        """The level of the enclosing scope this reads, if not the one being exported."""
+        frames = FRAMES.get()
+        if self._scope is (frames[-1].scope if frames else None):
+            return None
+        for level, frame in enumerate(frames[:-1]):
+            if frame.scope is self._scope:
+                return level
+        raise RuleDefinitionError(
+            "An item can only be used inside the function it was passed to"
+        )
+
     def _data(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Data:
-        return self._located(handler, schema)[0]
+        level = self._level()
+        if level is None:
+            return self._located(handler, schema)[0]
+        depth = FRAMES.get()[-1].depth
+        with enclosing(level) as outer:
+            path = self._located(handler, outer)[0].path
+        return Data(path, depth - FRAMES.get()[level].depth)
 
     def _located(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> tuple[Data, list[Schema]]:
         """This reference's emitted location and the schemas there."""
+        if self._level() is not None:
+            raise RuleDefinitionError(OUTSIDE)
         keys = [(step, step.exported_key(handler)) for step in self._steps]
         emitted_steps = tuple(step for step, key in keys if key is not None)
         path = tuple(key for _, key in keys if key is not None)
@@ -674,6 +831,10 @@ class Reference[T]:
     def _condition(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> Schema:
+        level = self._level()
+        if level is not None:
+            with enclosing(level) as outer:
+                return holds(level, self._condition(handler, outer))
         return conjunction([
             self._data(handler, schema).present(),
             *(guard.dump(handler, schema) for guard in self._guards),
@@ -682,7 +843,13 @@ class Reference[T]:
     def _defaults(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> tuple[Default[T], ...]:
-        """One case per omitted model field on the path whose default Pydantic uses."""
+        """One case per omitted model field on the path whose default Pydantic uses.
+
+        None for a value outside the item being exported: ``settled`` has replaced
+        such a value with the default its own scope found.
+        """
+        if self._level() is not None:
+            return ()
         path = self._data(handler, schema).path
         defaults: list[Default[T]] = []
         emitted = 0

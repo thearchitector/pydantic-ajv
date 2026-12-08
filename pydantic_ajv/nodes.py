@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import combinations, product
@@ -31,7 +32,14 @@ from .references import (
     ScalarOperand,
     Schema,
     SchemaScope,
+    Scope,
+    UnboundReference,
+    bound,
     conjunction,
+    deciding,
+    enclosing,
+    entered,
+    holds,
     lookup,
     scalar_operand,
     uniqueness_inputs,
@@ -140,10 +148,31 @@ class AtomicNode[Left, Right, SchemaLeft, SchemaRight](Node):
         left, right = self.values(handler, schema)
         return {"if": condition, "then": self.constraint(left, right)}
 
+    def outside(self, handler: GetJsonSchemaHandler) -> bool | None:
+        """Whether this holds, when it reads no value of the item being exported.
+
+        Then it is the same for every item, so the innermost scope it reads decides.
+        """
+        levels = [o._level() for o in self.operands if isinstance(o, Reference)]
+        level = max((level for level in levels if level is not None), default=None)
+        if level is None or None in levels:
+            return None
+        with enclosing(level) as outer:
+            check = self.dump(handler, outer)
+        return holds(level, check)
+
     def dump(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> JsonSchemaValue:
+        outside = self.outside(handler)
+        if outside is not None:
+            return {} if outside else {"not": {}}
         left, right = self.operands
+        settled_left, settled_right = settled(left, handler), settled(right, handler)
+        if settled_left is None or settled_right is None:
+            return {}
+        if settled_left is not left or settled_right is not right:
+            return self.rebuild(settled_left, settled_right).dump(handler, schema)
         branches = [self.branch(handler, schema, [])]
         cases = product(
             [None, *left._defaults(handler, schema)],
@@ -181,6 +210,8 @@ class AtomicNode[Left, Right, SchemaLeft, SchemaRight](Node):
             left_operand if left_case is None else literal(left_case),
             right_operand if right_case is None else literal(right_case),
         )
+        if (outside := node.outside(handler)) is not None:
+            return None if outside else {"if": conjunction(conditions), "then": False}
         return node.branch(handler, schema, conditions)
 
 
@@ -216,6 +247,9 @@ class Equality(AtomicNode[Primitive, Primitive, Data, Primitive | Data]):
         return left._data(handler, schema), right._data(handler, schema)
 
     def constraint(self, left: Data, right: Primitive | Data) -> Schema:
+        if isinstance(right, Data) and left.up:
+            # Only the item's own value can be constrained.
+            left, right = right, left
         value = right.relative_to(left) if isinstance(right, Data) else right
         target = {"const": value}
         return left.constrain(
@@ -263,8 +297,12 @@ class Ordering(AtomicNode[Number, Number, Data, Number | Data]):
         return left._data(handler, schema), right._data(handler, schema)
 
     def constraint(self, left: Data, right: Number | Data) -> Schema:
+        operator = self._schema_operator
+        if isinstance(right, Data) and left.up:
+            # Only the item's own value can be constrained.
+            left, right, operator = right, left, operator.reverse
         value = right.relative_to(left) if isinstance(right, Data) else right
-        return left.constrain({"type": "number", self._schema_operator.keyword: value})
+        return left.constrain({"type": "number", operator.keyword: value})
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,9 +340,11 @@ class Membership(
         self, left: Primitive | Data, right: LiteralCollection | Data
     ) -> Schema:
         if isinstance(right, Data):
-            if isinstance(left, Data):
+            if isinstance(left, Data) and not left.up:
                 return left.constrain({"enum": right.relative_to(left)})
-            return right.constrain({"type": "array", "contains": {"const": left}})
+            # A value from outside the item is read from each item of the array.
+            value = left.relative_to(right.item()) if isinstance(left, Data) else left
+            return right.constrain({"type": "array", "contains": {"const": value}})
         # JSON enum uniqueness distinguishes booleans from numbers, unlike Python.
         values = [
             item
@@ -353,6 +393,23 @@ class Uniqueness(AtomicNode[ObjectCollection, str, Data, str]):
 
     def constraint(self, left: Data, right: str) -> Schema:
         return left.constrain({"type": "array", "uniqueItemProperties": [right]})
+
+
+def settled[T](operand: Operand[T], handler: GetJsonSchemaHandler) -> Operand[T] | None:
+    """A value from outside the item as its own scope has it, or None if missing.
+
+    That scope's dump decides whether the value is there or which omitted field
+    leaves it a default, which becomes a literal.
+    """
+    level = operand._level() if isinstance(operand, Reference) else None
+    if level is None:
+        return operand
+    with enclosing(level) as outer:
+        condition = operand._condition(handler, outer)
+        defaults = operand._defaults(handler, outer)
+    if holds(level, condition):
+        return operand
+    return next((literal(d) for d in defaults if holds(level, d.condition)), None)
 
 
 def static[T](operand: Operand[T], case: Default[T] | None) -> T:
@@ -429,14 +486,19 @@ class Every(Node):
     """A node, built from an item reference, that holds for every item of an array."""
 
     collection: Reference[PrimitiveArray | ObjectCollection]
+    scope: Scope
     node: Node
 
     def __post_init__(self) -> None:
-        every_inputs(self.collection, self.node)
+        every_inputs(self.collection, self.scope, self.node)
 
     def holds(self, items: PrimitiveArray | ObjectCollection) -> bool:
-        # The item node reads each item as its root, whatever its type.
-        return all(self.node.resolve(cast(BaseModel, item)) for item in items)
+        for item in items:
+            with bound(self.scope, item):
+                # The item node reads each item as its root, whatever its type.
+                if not self.node.resolve(cast(BaseModel, item)):
+                    return False
+        return True
 
     def resolve(self, instance: BaseModel) -> bool:
         items = self.collection._resolve(instance)
@@ -446,24 +508,35 @@ class Every(Node):
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> JsonSchemaValue:
         data, nodes = self.collection._located(handler, schema)
-        item = self.node.dump(handler, SchemaScope(handler, schema).items(nodes))
-        branches: list[JsonSchemaValue] = [
-            {
+        items = SchemaScope(handler, schema).items(nodes)
+        with entered(self.scope, items, schema, data.path):
+            item = deciding(lambda: self.node.dump(handler, items))
+        branches: list[JsonSchemaValue] = []
+        # An item rule that only reads missing outside values checks nothing.
+        if item:
+            branches.append({
                 "if": self.collection._condition(handler, schema),
                 "then": data.constrain({"type": "array", "items": item}),
-            }
-        ]
-        branches.extend(
-            {"if": case.condition, "then": False}
-            for case in self.collection._defaults(handler, schema)
-            if not self.holds(case.value)
+            })
+        for case in self.collection._defaults(handler, schema):
+            # A default checked against an outer value isn't known until validation.
+            with suppress(UnboundReference):
+                if not self.holds(case.value):
+                    branches.append({"if": case.condition, "then": False})
+        return (
+            branches[0]
+            if len(branches) == 1
+            else {"allOf": branches}
+            if branches
+            else {}
         )
-        return branches[0] if len(branches) == 1 else {"allOf": branches}
 
 
-@definition("every requires an array reference and a node")
+@definition("every requires an array reference, a scope, and a node")
 def every_inputs(
-    collection: InstanceOf[Reference[object]], node: InstanceOf[Node]
+    collection: InstanceOf[Reference[object]],
+    scope: InstanceOf[Scope],
+    node: InstanceOf[Node],
 ) -> None:
     collection._shape.item()
 

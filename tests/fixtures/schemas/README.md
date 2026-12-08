@@ -39,6 +39,11 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   of its own predicates: `1/high` is the same item's `high`, and an item that
   omits `high` is checked with its default, 10. The default `ranges` holds an
   item with `low` 11, so omitting `ranges` always fails.
+- `outside.json` compares each item with a value outside it. An item's schema can
+  read that value with `$data` but can't check that it is there, so the schema of
+  the scope that holds it decides: when `limit` is present, `3/limit` reads it from
+  three keys above each item's `size`, and when `limit` is omitted its default, 5,
+  is the bound.
 - Independent rules remain separate required checks, never alternative branches.
 - Annotations are explicit output contracts, including cleaned documentation,
   omitted error messages, empty overrides, and literal escaped interpolation text.

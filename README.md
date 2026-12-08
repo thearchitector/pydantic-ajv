@@ -251,9 +251,25 @@ class Schedule(BaseModel):
 Schedule(ranges=[Range(low=1, high=2), Range(low=3)], labels=["morning"])
 ```
 
-Inside the function, reference only the item: the item is the rule's root, so
-its own defaults apply and its fields compare with each other. Narrow nullable
-arrays with `.when(list)`. Fixed-length tuples aren't supported.
+The item is the root of the rule the function returns, so its own defaults apply
+and its fields compare with each other. Narrow nullable arrays with `.when(list)`.
+Fixed-length tuples aren't supported.
+
+The function can also compare the item with values outside it:
+
+```python
+class Limits(BaseModel):
+    maximum: int = 10
+    ranges: list[Range]
+
+    @rule(error="Each range must end by the maximum")
+    @classmethod
+    def bounded(cls, x: RuleModel) -> Rule:
+        return x.ranges.every(lambda r: r.high <= x.maximum)
+```
+
+A value from outside is only compared: `x.ranges.every()` can't be called inside
+the function.
 
 ## Require unique object properties
 

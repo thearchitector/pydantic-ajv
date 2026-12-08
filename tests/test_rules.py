@@ -373,6 +373,69 @@ def test_every() -> None:
     assert then["properties"]["tags"]["items"]["then"] == {"not": {"const": ""}}
 
 
+def test_every_with_outside_values() -> None:
+    class Group(BaseModel):
+        name: str = "main"
+        size: int = 1
+        sizes: list[int] = []
+
+    class Level(BaseModel):
+        names: list[str] = ["main"]
+        limit: int | None = 5
+        groups: list[Group] = []
+
+        @rule
+        @classmethod
+        def named(cls, x: RuleModel) -> Rule:
+            return x.groups.every(lambda g: g.name.in_(x.names))
+
+        @rule
+        @classmethod
+        def sized(cls, x: RuleModel) -> Rule:
+            limit = x.limit.when(int)
+            return x.groups.every(
+                lambda g: (limit >= g.size) & g.sizes.every(lambda s: s != limit)
+            )
+
+    class Levels(BaseModel):
+        levels: list[Level] = []
+        cap: int = 3
+
+        @rule
+        @classmethod
+        def capped(cls, x: RuleModel) -> Rule:
+            return x.levels.every(
+                lambda level: level.groups.every(lambda g: g.size <= x.cap)
+            ) & x.levels.every(lambda level: x.cap > 0)
+
+    assert_native(
+        Level,
+        [
+            {"groups": [{}]},
+            {"groups": [{"name": "a"}], "names": ["a"]},
+            {"groups": [{"name": "a"}]},
+            {"groups": [{}], "names": []},
+            {"groups": [{"size": 5, "sizes": [4]}]},
+            {"groups": [{"size": 6}]},
+            {"groups": [{"sizes": [5]}]},
+            {"groups": [{"size": 6, "sizes": [5]}], "limit": None},
+            {"groups": [{"size": 7, "sizes": [5]}], "limit": 7},
+        ],
+        [True, True, False, False, True, False, False, True, True],
+    )
+    assert_native(
+        Levels,
+        [
+            {"levels": [{"groups": [{"size": 3}]}]},
+            {"levels": [{"groups": [{"size": 4}]}]},
+            {"levels": [{"groups": [{"size": 4}]}], "cap": 4},
+            {"levels": [{}], "cap": 0},
+            {"cap": 0},
+        ],
+        [True, False, True, False, True],
+    )
+
+
 def test_null_objects_and_arrays() -> None:
     class Lookup(BaseModel):
         options: list[str]

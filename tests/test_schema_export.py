@@ -207,6 +207,57 @@ def test_every_item() -> None:
     assert Ranges.model_json_schema() == reference("every.json")
 
 
+def test_outside_values() -> None:
+    class Group(BaseModel):
+        size: int
+
+    class Groups(BaseModel):
+        limit: int = 5
+        groups: list[Group]
+
+        @rule
+        @classmethod
+        def within(cls, x: RuleModel) -> Rule:
+            return x.groups.every(lambda g: g.size <= x.limit)
+
+    assert Groups.model_json_schema() == reference("outside.json")
+
+
+def escaped_item(x: RuleModel) -> Rule:
+    items: list[RuleModel] = []
+    x.groups.every(lambda g: items.append(g) or g.size > 0)
+    return items[0].size > 0
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        (
+            lambda x: x.groups.every(lambda g: x.groups.every(lambda h: h.size > 0)),
+            "can only be compared with a value of the item",
+        ),
+        (escaped_item, "inside the function it was passed to"),
+    ],
+    ids=["every", "escaped_item"],
+)
+def test_outside_values_only_compare(
+    expression: Callable[[RuleModel], Rule], message: str
+) -> None:
+    class Group(BaseModel):
+        size: int = 1
+
+    class Outer(BaseModel):
+        groups: list[Group]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    with pytest.raises(RuleDefinitionError, match=message):
+        Outer.model_json_schema()
+
+
 def test_no_data_export() -> None:
     class Positive(BaseModel):
         low: int

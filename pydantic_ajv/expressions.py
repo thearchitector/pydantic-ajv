@@ -28,8 +28,11 @@ from .references import (
     Projection,
     Reference,
     RuleDefinitionError,
+    Scope,
     Step,
     TypeShape,
+    bound,
+    deciding,
     is_model,
 )
 from .validation import (
@@ -52,12 +55,13 @@ class Rule:
     error: str | None = None
 
     def resolve(self, instance: BaseModel) -> bool:
-        return self.node.resolve(instance)
+        with bound(None, instance):
+            return self.node.resolve(instance)
 
     def dump(
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> JsonSchemaValue:
-        fragment = dict(self.node.dump(handler, schema))
+        fragment = dict(deciding(lambda: self.node.dump(handler, schema)))
         fragment["title"] = self.id
         if self.description is not None:
             fragment["description"] = self.description
@@ -109,6 +113,7 @@ class RuleModel(Reference[Any]):
         shape: TypeShape,
         steps: tuple[Step, ...] = (),
         guards: tuple[Narrowing, ...] = (),
+        scope: Scope | None = None,
     ) -> "RuleModel":
         symbolic = RuleModel
         if is_model(shape.annotation):
@@ -125,7 +130,7 @@ class RuleModel(Reference[Any]):
                     },
                 )
             symbolic = cls._model_types[model]
-        return symbolic(shape, steps, guards)
+        return symbolic(shape, steps, guards, scope)
 
     def __getattr__(self, name: str) -> "RuleModel":
         if name.startswith("_"):
@@ -139,12 +144,13 @@ class RuleModel(Reference[Any]):
     @definition("Paths require string keys or nonnegative indexes")
     def __getitem__(self, key: PathKey) -> "RuleModel":
         shape, steps = Reference._child(self, key)
-        return RuleModel._new(shape, steps, self._guards)
+        return RuleModel._new(shape, steps, self._guards, self._scope)
 
     def when(self, target: object) -> "RuleModel":
         shape, targets = self._shape.select(target)
         guard = Narrowing(self, targets)
-        return RuleModel._new(shape, self._steps, (*self._guards, guard))
+        guards = (*self._guards, guard)
+        return RuleModel._new(shape, self._steps, guards, self._scope)
 
     def __bool__(self) -> bool:
         raise RuleDefinitionError("Compare a reference to construct a rule")
@@ -203,10 +209,11 @@ class RuleModel(Reference[Any]):
 
     def every(self, check: "Callable[[RuleModel], Rule]") -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""
-        result = check(RuleModel._new(self._shape.item()))
+        scope = Scope()
+        result = check(RuleModel._new(self._shape.item(), scope=scope))
         if not isinstance(result, Rule):
             raise RuleDefinitionError("every requires a function that returns a Rule")
-        return Rule(Every(self, result.node))
+        return Rule(Every(self, scope, result.node))
 
     @definition("unique_by requires a string property name")
     def unique_by(self, property_name: PropertyName) -> Rule:
