@@ -332,6 +332,73 @@ def test_gathered_default_is_compared_where_the_subject_is() -> None:
     assert "anyOf" not in known["else"]["then"]["properties"]["entries"]["contains"]
 
 
+def test_filtered_values_and_keys() -> None:
+    class Entry(BaseModel):
+        id: str
+        kind: str
+        labels: dict[str, str]
+
+    class Choice(BaseModel):
+        entries: list[Entry]
+        pick: str
+        kind: str
+
+        @rule
+        @classmethod
+        def filtered(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.where(lambda e: e.kind == "a").id)
+
+        @rule
+        @classmethod
+        def labelled(cls, x: RuleModel) -> Rule:
+            return x.entries.every(lambda e: x.pick.in_(e.labels.keys()))
+
+    filtered, labelled = Choice.model_json_schema()["allOf"]
+    # An entry counts when the filter holds for it and its id is the pick.
+    assert filtered["then"]["properties"]["entries"]["contains"]["allOf"] == [
+        {
+            "if": present("kind"),
+            "then": {"type": "object", "properties": {"kind": {"const": "a"}}},
+        },
+        {
+            "allOf": [
+                present("id"),
+                {
+                    "type": "object",
+                    "properties": {"id": {"const": {"$data": "3/pick"}}},
+                },
+            ]
+        },
+    ]
+    # No keyword finds a key, so the schema says that not every key differs.
+    item = labelled["then"]["then"]["properties"]["entries"]["items"]
+    assert item["then"]["properties"]["labels"] == {
+        "type": "object",
+        "not": {"propertyNames": {"not": {"const": {"$data": "4/pick"}}}},
+    }
+
+
+def test_defaults_filtered_by_outside_values_are_skipped() -> None:
+    class Group(BaseModel):
+        name: str
+        kind: str = "a"
+
+    class Outer(BaseModel):
+        kind: str = "a"
+        groups: list[Group] = [Group(name="b")]
+
+        @rule
+        @classmethod
+        def filtered(cls, x: RuleModel) -> Rule:
+            named = x.groups.where(lambda g: g.kind == x.kind)
+            return named.name.contains("a")
+
+    # Omitting groups leaves the rule unchecked: its default depends on the kind.
+    assert "allOf" not in Outer.model_json_schema()["allOf"][0]
+    with pytest.raises(ValueError, match="filtered"):
+        Outer()
+
+
 def test_no_data_export() -> None:
     class Positive(BaseModel):
         low: int

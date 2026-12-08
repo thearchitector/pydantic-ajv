@@ -40,7 +40,13 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         (lambda x: x.value.every(lambda v: v > 0), "require an array"),
         (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
         (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
-        (lambda x: x.values.every(lambda v: v), "every requires a function"),
+        (lambda x: x.values.every(lambda v: v), "every and where require a function"),
+        (lambda x: x.nested.where(lambda v: v.contains(1))[0] > 0, "no single item"),
+        (
+            lambda x: x.values.where(lambda v: v > 0).in_([1]),
+            "Membership subjects must be JSON primitives",
+        ),
+        (lambda x: x.value.in_(x.values.keys()), "keys requires a typed dictionary"),
     ],
     ids=[
         "array_subject",
@@ -53,6 +59,9 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "every_nullable",
         "every_fixed_tuple",
         "every_non_rule",
+        "gathered_index",
+        "gathered_subject",
+        "keys_of_array",
     ],
 )
 def test_invalid_operand_shapes(
@@ -501,6 +510,74 @@ def test_gathered_values() -> None:
             False,
             False,
             True,
+            False,
+            False,
+            True,
+            True,
+            False,
+            False,
+        ],
+    )
+
+
+def test_filtered_values_and_keys() -> None:
+    class Field(BaseModel):
+        id: str = "name"
+        kind: Literal["text", "user"] = "text"
+        multi: bool = False
+        labels: dict[str, str] | str = "plain"
+
+    class Form(BaseModel):
+        fields: list[Field] = [Field(id="owner", kind="user")]
+        owner: str | None = None
+        single: str | None = None
+        locale: str = "en"
+        titles: dict[str, str] = {"en": "Form"}
+
+        @rule
+        @classmethod
+        def owner_is_user(cls, x: RuleModel) -> Rule:
+            users = x.fields.where(lambda f: f.kind == "user")
+            return x.owner.when(str).in_(users.id)
+
+        @rule
+        @classmethod
+        def single_is_single(cls, x: RuleModel) -> Rule:
+            singles = x.fields.where(lambda f: (f.multi == False) & (f.id != "none"))
+            return singles.id.contains(x.single.when(str))
+
+        @rule
+        @classmethod
+        def localized(cls, x: RuleModel) -> Rule:
+            return x.locale.in_(x.titles.keys()) & x.fields.every(
+                lambda f: x.locale.in_(f.labels.when(dict).keys())
+            )
+
+    assert_native(
+        Form,
+        [
+            {},
+            {"owner": "owner"},
+            {"owner": "a", "fields": [{"id": "a", "kind": "user"}]},
+            {"owner": "a", "fields": [{"id": "a"}]},
+            {"owner": "name", "fields": [{}]},
+            {"single": "name", "fields": [{"multi": True}, {}]},
+            {"single": "a", "fields": [{"id": "a", "multi": True}]},
+            {"single": "none", "fields": [{"id": "none"}]},
+            {"locale": "fr"},
+            {"locale": "fr", "titles": {"fr": "Formulaire", "en": "Form"}},
+            {"fields": [{"labels": {"en": "Name"}}, {}]},
+            {"fields": [{"labels": {"fr": "Nom"}}]},
+            {"fields": [{"labels": {}}]},
+        ],
+        [
+            True,
+            True,
+            True,
+            False,
+            False,
+            True,
+            False,
             False,
             False,
             True,

@@ -19,6 +19,7 @@ from typing import (
     cast,
     get_args,
     get_origin,
+    runtime_checkable,
 )
 
 from pydantic import (
@@ -251,6 +252,15 @@ class TypeShape:
                 )
             items.extend(TypeShape(arg) for arg in args if arg is not Ellipsis)
         return tuple(items)
+
+    def keys(self) -> "TypeShape":
+        """The key type of a dictionary."""
+        annotation = self.concrete()
+        if get_origin(annotation) not in (dict, Mapping):
+            raise RuleDefinitionError(
+                "keys requires a typed dictionary; narrow unions with .when()"
+            )
+        return TypeShape(get_args(annotation)[0])
 
     def item(self) -> "TypeShape":
         """The one item type of an array whose items all share it."""
@@ -644,7 +654,7 @@ def holds(level: int, condition: Schema) -> bool:
     return decided[key]
 
 
-def deciding(dump: Callable[[], JsonSchemaValue]) -> JsonSchemaValue:
+def deciding[S: Schema](dump: Callable[[], S]) -> S | JsonSchemaValue:
     """The dump of the scope being exported, for each outcome of what ``holds`` asks."""
     level = max(len(FRAMES.get()) - 1, 0)
     try:
@@ -653,17 +663,17 @@ def deciding(dump: Callable[[], JsonSchemaValue]) -> JsonSchemaValue:
         if undecided.level != level:
             raise
         key = (level, json.dumps(undecided.condition, sort_keys=True))
-        outcomes: list[JsonSchemaValue] = []
+        outcomes: list[Schema] = []
         for outcome in (True, False):
             with assigned(DECIDED, {**DECIDED.get(), key: outcome}):
                 outcomes.append(deciding(dump))
         then, otherwise = outcomes
         if then == otherwise:
-            return then
+            return cast(S, then)
         return {
             "if": undecided.condition,
-            **({"then": then} if then else {}),
-            **({"else": otherwise} if otherwise else {}),
+            **({} if then in (True, {}) else {"then": then}),
+            **({} if otherwise in (True, {}) else {"else": otherwise}),
         }
 
 
@@ -773,6 +783,17 @@ class Narrowing:
         return alternatives[0] if len(alternatives) == 1 else {"anyOf": alternatives}
 
 
+@runtime_checkable
+class Check(Protocol):
+    """What a node does for the references it is built from."""
+
+    def resolve(self, instance: BaseModel) -> bool: ...
+
+    def dump(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> JsonSchemaValue: ...
+
+
 class Test(Protocol):
     """A check of one value, which is the root of its own scope."""
 
@@ -790,10 +811,15 @@ class Test(Protocol):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Each:
-    """A value of every array item that has one, flattening values that are arrays."""
+    """A value of every array item that has one, flattening values that are arrays.
+
+    A dictionary's items are its keys. Items that ``where`` doesn't hold for are
+    left out.
+    """
 
     collection: "Reference[Any]"
     value: "Reference[Any]"
+    where: Check | None = None
 
     @property
     def shape(self) -> TypeShape:
@@ -808,6 +834,8 @@ class Each:
         values: list[Any] = []
         for item in items:
             with bound(self.value._scope, item):
+                if self.where is not None and not self.where.resolve(item):
+                    continue
                 value = self.value._resolve(item)
             if isinstance(value, PydanticUndefinedType):
                 continue
@@ -840,15 +868,22 @@ class Item:
             for default in value._defaults(handler, schema)
             if self.known(handler, default.value) is self.some
         ]
+        where = self.each.where
+        included: Schema = True if where is None else where.dump(handler, schema)
         if self.some:
-            return disjunction([conjunction([condition, found]), *defaults])
+            passing = disjunction([conjunction([condition, found]), *defaults])
+            return conjunction([included, passing])
         failing: list[Schema] = [{"if": default, "then": False} for default in defaults]
-        return conjunction([{"if": condition, "then": found}, *failing])
+        checked = conjunction([{"if": condition, "then": found}, *failing])
+        return checked if included is True else {"if": included, "then": checked}
 
     def passes(self, handler: GetJsonSchemaHandler, value: object) -> bool:
         with bound(self.scope, value):
-            # The value reference reads each item as its root, whatever its type.
-            found = self.each.value._resolve(cast(BaseModel, value))
+            # The references read each item as its root, whatever its type.
+            item = cast(BaseModel, value)
+            if self.each.where is not None and not self.each.where.resolve(item):
+                return not self.some
+            found = self.each.value._resolve(item)
         if isinstance(found, PydanticUndefinedType):
             return not self.some
         return self.known(handler, found)
@@ -1071,12 +1106,24 @@ class Reference[T]:
             item = Item(self._each, test, some)
             return self._each.collection._found(handler, schema, item, some)
         data, nodes = self._located(handler, schema)
-        if self._shape.kinds != {JsonKind.ARRAY}:
+        keyed = get_origin(TypeShape(self._shape.alternatives[0]).annotation) in (
+            dict,
+            Mapping,
+        )
+        if self._shape.kinds != {JsonKind.ARRAY} and not keyed:
             with entered(test.scope, {}, schema, data.path, below=0):
                 return data.constrain(test.schema(handler, {}))
-        items = SchemaScope(handler, schema).items(nodes)
+        items = (
+            {"type": "string"} if keyed else SchemaScope(handler, schema).items(nodes)
+        )
         with entered(test.scope, items, schema, data.path):
-            item_schema = test.schema(handler, items)
+            item_schema = deciding(lambda: test.schema(handler, items))
+        if keyed and some:
+            # No keyword finds a key, so not every key fails the test.
+            negated = {"not": {"propertyNames": {"not": item_schema}}}
+            return data.constrain({"type": "object", **negated})
+        if keyed:
+            return data.constrain({"type": "object", "propertyNames": item_schema})
         if some:
             return data.constrain(containing(item_schema))
         return data.constrain({"type": "array", "items": item_schema})

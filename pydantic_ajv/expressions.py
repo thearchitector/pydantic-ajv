@@ -148,8 +148,12 @@ class RuleModel(Reference[Any]):
             )
         return self[name]
 
-    def _gather(self, value: "RuleModel") -> "RuleModel":
-        each = Each(self, value)
+    @classmethod
+    def _item(cls, shape: TypeShape) -> "RuleModel":
+        return cls._new(shape, scope=Scope())
+
+    def _gather(self, value: "RuleModel", where: Node | None = None) -> "RuleModel":
+        each = Each(self, value, where)
         return RuleModel._new(each.shape, each=each, scope=self._scope)
 
     def _mapped(self, change: "Callable[[RuleModel], RuleModel]") -> "RuleModel":
@@ -164,8 +168,7 @@ class RuleModel(Reference[Any]):
         if each is not None and each.value._shape == each.item_shape:
             return self._mapped(lambda value: value[key])
         if isinstance(key, str) and self._shape.kinds == {JsonKind.ARRAY}:
-            item = RuleModel._new(self._shape.item(), scope=Scope())
-            return self._gather(item[key])
+            return self._gather(RuleModel._item(self._shape.item())[key])
         if each is not None:
             raise RuleDefinitionError("Gathered values have no single item")
         shape, steps = Reference._child(self, key)
@@ -236,11 +239,28 @@ class RuleModel(Reference[Any]):
 
     def every(self, check: "Callable[[RuleModel], Rule]") -> Rule:
         """A rule that ``check`` returns for each item, which it receives as its root."""
-        scope = Scope()
-        result = check(RuleModel._new(self._shape.item(), scope=scope))
+        item, node = self._item_rule(check)
+        assert item._scope is not None
+        return Rule(Every(self, item._scope, node))
+
+    def keys(self) -> "RuleModel":
+        """The keys of a dictionary, as gathered values."""
+        return self._gather(RuleModel._item(self._shape.keys()))
+
+    def where(self, check: "Callable[[RuleModel], Rule]") -> "RuleModel":
+        """The items, as gathered values, for which the rule ``check`` returns holds."""
+        return self._gather(*self._item_rule(check))
+
+    def _item_rule(
+        self, check: "Callable[[RuleModel], Rule]"
+    ) -> "tuple[RuleModel, Node]":
+        item = RuleModel._item(self._shape.item())
+        result = check(item)
         if not isinstance(result, Rule):
-            raise RuleDefinitionError("every requires a function that returns a Rule")
-        return Rule(Every(self, scope, result.node))
+            raise RuleDefinitionError(
+                "every and where require a function that returns a Rule"
+            )
+        return item, result.node
 
     @definition("unique_by requires a string property name")
     def unique_by(self, property_name: PropertyName) -> Rule:

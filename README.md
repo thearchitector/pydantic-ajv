@@ -63,6 +63,8 @@ In a rule method, `x` refers to the model's fields:
 | Fixed membership | `.in_(list_or_tuple)`  | `x.status.in_(["draft", "published"])`    |
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
 | Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
+| Filtered items   | `.where(function)`     | `x.users.where(lambda u: u.age > 17).id`  |
+| Dictionary keys  | `.keys()`              | `x.locale.in_(x.titles.keys())`           |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -305,6 +307,13 @@ class Report(BaseModel):
 Report(tables=[Table(columns=[Column(id="name")])], sort_by="name")
 ```
 
+Filter the items first with `.where()` and a function like `.every()`'s, such as
+`x.owner.in_(x.fields.where(lambda f: f.type == "user").id)`. As in any rule, a check
+on a missing or unselected value passes, so it keeps the item.
+
+`.keys()` gathers a dictionary's keys, such as
+`x.default_locale.in_(x.title.when(dict).keys())`.
+
 Use brackets for fields whose names collide with helpers, such as
 `x.tables["contains"]`.
 
@@ -313,6 +322,10 @@ table whose `columns` contain a column whose `id` is `sort_by`. It can't do the
 reverse, so the value can't be an item of another array. Inside `.every()`,
 `item.in_(x.tables.columns.id)` fails at export, while values gathered from the item
 itself work.
+
+When the array is omitted, its default is checked instead. A default that `.where()`
+filters by a value outside the items isn't known at export, so the schema leaves
+that case unchecked, and only Pydantic checks it.
 
 ## Require unique object properties
 
