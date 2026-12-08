@@ -36,6 +36,7 @@ from .references import (
     UnboundReference,
     bound,
     conjunction,
+    containing,
     deciding,
     enclosing,
     entered,
@@ -344,7 +345,7 @@ class Membership(
                 return left.constrain({"enum": right.relative_to(left)})
             # A value from outside the item is read from each item of the array.
             value = left.relative_to(right.item()) if isinstance(left, Data) else left
-            return right.constrain({"type": "array", "contains": {"const": value}})
+            return right.constrain(containing({"const": value}))
         # JSON enum uniqueness distinguishes booleans from numbers, unlike Python.
         values = [
             item

@@ -78,6 +78,7 @@ __all__ = [
     "at",
     "bound",
     "conjunction",
+    "containing",
     "deciding",
     "enclosing",
     "entered",
@@ -458,6 +459,15 @@ def conjunction(parts: list[Schema]) -> Schema:
         if len(filtered) == 1
         else {"allOf": filtered}
     )
+
+
+def containing(item: Schema) -> JsonSchemaValue:
+    """An array with an item that matches a schema.
+
+    ``contains`` alone isn't enough for Ajv 8.20: where the array is itself an item
+    of an array, it accepts an empty one after an earlier one had a match.
+    """
+    return {"type": "array", "minItems": 1, "contains": item}
 
 
 def at(path: Path, leaf: Schema, *, required: bool = False) -> Schema:

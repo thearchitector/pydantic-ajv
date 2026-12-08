@@ -499,7 +499,12 @@ def test_contains() -> None:
         [True, True, False, False],
     )
     then = rule_annotations(Listing, "has_status")["then"]
-    assert then["properties"]["columns"]["contains"] == {"const": "status"}
+    # minItems keeps Ajv from accepting an empty array after another had a match.
+    assert then["properties"]["columns"] == {
+        "type": "array",
+        "minItems": 1,
+        "contains": {"const": "status"},
+    }
 
 
 def test_root_model() -> None:

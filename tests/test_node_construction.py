@@ -197,6 +197,7 @@ def test_direct_membership_export_variants() -> None:
     }
     assert contains.dump(handler, schema)["then"]["properties"]["choices"] == {
         "type": "array",
+        "minItems": 1,
         "contains": {"const": 2},
     }
     assert empty.dump(handler, schema)["then"] is False

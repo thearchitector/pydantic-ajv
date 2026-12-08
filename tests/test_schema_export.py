@@ -743,7 +743,9 @@ def test_default_collections() -> None:
             "if": {"allOf": [omitted("primary"), present("tags")]},
             "then": {
                 "type": "object",
-                "properties": {"tags": {"type": "array", "contains": {"const": "y"}}},
+                "properties": {
+                    "tags": {"type": "array", "minItems": 1, "contains": {"const": "y"}}
+                },
             },
         },
         {"if": {"allOf": [omitted("primary"), omitted("tags")]}, "then": False},

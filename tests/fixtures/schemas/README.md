@@ -44,6 +44,9 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   the scope that holds it decides: when `limit` is present, `3/limit` reads it from
   three keys above each item's `size`, and when `limit` is omitted its default, 5,
   is the bound.
+- An array that must contain a value also has `minItems: 1`. Ajv 8.20 otherwise
+  accepts an empty array where the rule applies to each item of an outer array and
+  an earlier item had a match.
 - Independent rules remain separate required checks, never alternative branches.
 - Annotations are explicit output contracts, including cleaned documentation,
   omitted error messages, empty overrides, and literal escaped interpolation text.
