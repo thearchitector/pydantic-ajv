@@ -65,6 +65,7 @@ In a rule method, `x` refers to the model's fields:
 | Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
 | Filtered items   | `.where(function)`     | `x.users.where(lambda u: u.age > 17).id`  |
 | Dictionary keys  | `.keys()`              | `x.locale.in_(x.titles.keys())`           |
+| No shared values | `.disjoint(array)`     | `x.key_ids.disjoint(x.tables.column_ids)` |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -313,6 +314,11 @@ on a missing or unselected value passes, so it keeps the item.
 
 `.keys()` gathers a dictionary's keys, such as
 `x.default_locale.in_(x.title.when(dict).keys())`.
+
+`.disjoint()` requires that two arrays share no value, such as
+`x.key_ids.disjoint(x.tables.column_ids)`. One of the two can be gathered: the schema
+checks each of its values against the other array, which it has to read whole. Two
+gathered arrays, such as `x.admins.id.disjoint(x.guests.id)`, fail at export.
 
 Use brackets for fields whose names collide with helpers, such as
 `x.tables["contains"]`.

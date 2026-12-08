@@ -399,6 +399,75 @@ def test_defaults_filtered_by_outside_values_are_skipped() -> None:
         Outer()
 
 
+def test_disjoint_arrays() -> None:
+    class Table(BaseModel):
+        column_ids: list[str]
+
+    class Report(BaseModel):
+        tables: list[Table]
+        key_ids: list[str]
+
+        @rule
+        @classmethod
+        def apart(cls, x: RuleModel) -> Rule:
+            return x.tables.column_ids.disjoint(x.key_ids)
+
+        @rule
+        @classmethod
+        def reversed_(cls, x: RuleModel) -> Rule:
+            return x.key_ids.disjoint(x.tables.column_ids)
+
+        @rule
+        @classmethod
+        def literal(cls, x: RuleModel) -> Rule:
+            return x.key_ids.disjoint(["id", "id"]) & x.key_ids.disjoint([])
+
+    apart, reversed_, literal = Report.model_json_schema()["allOf"]
+    # Every column id of every table is checked against the key ids it can read.
+    tables = apart["then"]["properties"]["tables"]
+    column_ids = tables["items"]["then"]["properties"]["column_ids"]
+    assert column_ids == {
+        "type": "array",
+        "items": {"not": {"enum": {"$data": "4/key_ids"}}},
+    }
+    # The gathered side is the one checked, whichever side it was written on.
+    assert reversed_["then"] == apart["then"]
+    listed, empty = literal["allOf"]
+    assert listed["then"]["properties"]["key_ids"] == {
+        "type": "array",
+        "items": {"not": {"enum": ["id"]}},
+    }
+    # Nothing is shared with an empty list.
+    assert empty["then"]["properties"]["key_ids"] == {"type": "array", "items": True}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        lambda x: x.tables.column_ids.disjoint(x.others.column_ids),
+        lambda x: x.tables.every(lambda t: t.column_ids.disjoint(x.others.column_ids)),
+    ],
+    ids=["both_gathered", "gathered_outside"],
+)
+def test_disjoint_gathers_one_array(expression: Callable[[RuleModel], Rule]) -> None:
+    class Table(BaseModel):
+        column_ids: list[str]
+
+    class Report(BaseModel):
+        tables: list[Table]
+        others: list[Table]
+        key_ids: list[str]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    assert Report(tables=[], others=[], key_ids=[])
+    with pytest.raises(RuleDefinitionError, match="disjoint can gather the values"):
+        Report.model_json_schema()
+
+
 def test_no_data_export() -> None:
     class Positive(BaseModel):
         low: int

@@ -47,6 +47,8 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             "Membership subjects must be JSON primitives",
         ),
         (lambda x: x.value.in_(x.values.keys()), "keys requires a typed dictionary"),
+        (lambda x: x.value.disjoint([1]), "disjoint requires two arrays"),
+        (lambda x: x.values.disjoint(x.value), "disjoint requires two arrays"),
     ],
     ids=[
         "array_subject",
@@ -62,6 +64,8 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "gathered_index",
         "gathered_subject",
         "keys_of_array",
+        "disjoint_subject",
+        "disjoint_other",
     ],
 )
 def test_invalid_operand_shapes(
@@ -581,6 +585,86 @@ def test_filtered_values_and_keys() -> None:
             False,
             False,
             True,
+            True,
+            False,
+            False,
+        ],
+    )
+
+
+def test_disjoint_arrays() -> None:
+    class Table(BaseModel):
+        column_ids: list[str] = ["name"]
+
+    class Content(BaseModel):
+        type: Literal["field", "table"]
+        id: str = "x"
+
+    class Page(BaseModel):
+        contents: list[Content] = []
+        banned: list[str] = []
+
+    class Report(BaseModel):
+        pages: list[Page] = []
+        tables: list[Table] = []
+        key_ids: list[str] = ["key"]
+        reserved: list[str] | None = None
+
+        @rule
+        @classmethod
+        def keys_not_in_tables(cls, x: RuleModel) -> Rule:
+            return x.key_ids.disjoint(x.tables.column_ids) & x.key_ids.disjoint(["id"])
+
+        @rule
+        @classmethod
+        def fields_not_keys(cls, x: RuleModel) -> Rule:
+            contents = x.pages.contents.where(lambda c: c.type == "field")
+            return contents.id.disjoint(x.key_ids)
+
+        @rule
+        @classmethod
+        def pages_allowed(cls, x: RuleModel) -> Rule:
+            return x.reserved.when(list).disjoint(x.key_ids) & x.pages.every(
+                lambda p: (
+                    p.banned.disjoint(x.key_ids) & p.contents.id.disjoint(p.banned)
+                )
+            )
+
+    field = {"type": "field", "id": "a"}
+    assert_native(
+        Report,
+        [
+            {},
+            {"tables": [{}]},
+            {"key_ids": ["a"], "tables": [{"column_ids": ["b"]}]},
+            {"key_ids": ["b", "a"], "tables": [{"column_ids": ["a"]}]},
+            {"key_ids": ["name"], "tables": [{}, {"column_ids": []}]},
+            {"key_ids": ["id"]},
+            {"pages": [{"contents": [field]}]},
+            {"pages": [{"contents": [{"type": "table", "id": "key"}]}]},
+            {"pages": [{}, {"contents": [field]}], "key_ids": ["b", "a"]},
+            {"pages": [{"contents": [{"type": "field"}]}], "key_ids": ["x"]},
+            {"reserved": ["r"]},
+            {"reserved": None},
+            {"reserved": ["a", "key"]},
+            {"pages": [{"banned": ["z"], "contents": [field]}]},
+            {"pages": [{"banned": ["key"]}]},
+            {"pages": [{"banned": ["a"], "contents": [{"type": "table", "id": "a"}]}]},
+        ],
+        [
+            True,
+            True,
+            True,
+            False,
+            False,
+            False,
+            True,
+            True,
+            False,
+            False,
+            True,
+            True,
+            False,
             True,
             False,
             False,

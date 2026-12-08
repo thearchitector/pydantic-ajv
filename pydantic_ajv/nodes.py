@@ -389,18 +389,99 @@ class Membership(
             # A value from outside the item is read from each item of the array.
             value = left.relative_to(right.item()) if isinstance(left, Data) else left
             return right.constrain(containing({"const": value}))
-        # JSON enum uniqueness distinguishes booleans from numbers, unlike Python.
-        values = [
-            item
-            for index, item in enumerate(right)
-            if not any(
-                isinstance(item, bool) == isinstance(prior, bool) and item == prior
-                for prior in right[:index]
-            )
-        ]
+        values = distinct(right)
         if isinstance(left, Data):
             return left.constrain({"enum": values}) if values else False
         return left in values
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Apart:
+    """A test that a gathered value isn't in an array from outside its scope."""
+
+    other: Operand[PrimitiveArray]
+    scope: Scope = field(default_factory=Scope)
+
+    def schema(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Schema:
+        other = self.other._data(handler, schema)
+        if isinstance(other, Data):
+            return {"not": {"enum": other.relative_to(Data(()))}}
+        values = distinct(tuple(other))
+        return {"not": {"enum": values}} if values else True
+
+    def passes(self, handler: GetJsonSchemaHandler, value: object) -> bool:
+        other = self.other
+        if isinstance(other, LiteralValue):
+            return value not in other.value
+        # The array is only known to the schema of its own scope, which decides.
+        level = other._level()
+        assert level is not None
+        differs = {"not": {"const": to_jsonable_python(value)}}
+        with enclosing(level) as outer:
+            check = other._data(handler, outer).constrain({
+                "type": "array",
+                "items": differs,
+            })
+        return holds(level, check)
+
+
+@dataclass(frozen=True, slots=True)
+class Disjoint(AtomicNode[PrimitiveArray, PrimitiveArray, Schema, None]):
+    """Two arrays that share no value: no value of one is in the other."""
+
+    left: Reference[PrimitiveArray] | LiteralValue[LiteralCollection]
+    right: Reference[PrimitiveArray] | LiteralValue[LiteralCollection]
+
+    def __post_init__(self) -> None:
+        try:
+            disjoint_inputs(self.left, self.right)
+        except RuleDefinitionError as error:
+            # The operand types describe themselves in terms of membership.
+            raise RuleDefinitionError(
+                "disjoint requires two arrays of primitive elements"
+            ) from error
+
+    @property
+    def operands(self) -> tuple[Operand[PrimitiveArray], Operand[PrimitiveArray]]:
+        return self.left, self.right
+
+    def test(self, left: PrimitiveArray, right: PrimitiveArray) -> bool:
+        return not any(value in right for value in left)
+
+    def rebuild(
+        self, left: Operand[PrimitiveArray], right: Operand[PrimitiveArray]
+    ) -> Self:
+        # A literal array is a list or tuple; construction checks it.
+        side = Reference[PrimitiveArray] | LiteralValue[LiteralCollection]
+        return type(self)(cast(side, left), cast(side, right))
+
+    def values(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> tuple[Schema, None]:
+        """The whole constraint, which is built from the references themselves."""
+        checked, other = self.sides()
+        test: Test = Apart(other)
+        return checked._found(handler, schema, test, some=False), None
+
+    def constraint(self, left: Schema, right: None) -> Schema:
+        return left
+
+    def sides(self) -> tuple[Reference[PrimitiveArray], Operand[PrimitiveArray]]:
+        """The array whose values the schema checks, and the one it reads.
+
+        It checks each value where it is, so it reads the other array whole: that
+        one can be outside the item, but only the checked one can be gathered.
+        """
+        for checked, other in ((self.left, self.right), (self.right, self.left)):
+            if (
+                isinstance(checked, Reference)
+                and checked._level() is None
+                and not (isinstance(other, Reference) and other._each is not None)
+            ):
+                return checked, other
+        raise RuleDefinitionError(
+            "disjoint can gather the values of one array, from the item it is in"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,6 +537,18 @@ def settled[T](operand: Operand[T], handler: GetJsonSchemaHandler) -> Operand[T]
     return next((literal(d) for d in defaults if holds(level, d.condition)), None)
 
 
+def distinct(values: LiteralCollection) -> list[Primitive]:
+    """Values for an enum, whose uniqueness tells booleans from numbers, unlike Python."""
+    return [
+        item
+        for index, item in enumerate(values)
+        if not any(
+            isinstance(item, bool) == isinstance(prior, bool) and item == prior
+            for prior in values[:index]
+        )
+    ]
+
+
 def static[T](operand: Operand[T], case: Default[T] | None) -> T:
     if case is not None:
         return case.value
@@ -492,6 +585,11 @@ def equality_inputs(
 def ordering_inputs(
     operator: OrderingOperator, left: NumericOperand, right: NumericOperand
 ) -> None:
+    pass
+
+
+@definition("disjoint requires two arrays of primitive elements")
+def disjoint_inputs(left: ArrayOperand, right: ArrayOperand) -> None:
     pass
 
 
