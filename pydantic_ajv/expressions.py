@@ -1,8 +1,8 @@
 """Model-shaped symbolic authoring with eager operator type checks."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar
+from dataclasses import dataclass, replace
+from typing import Annotated, Any, ClassVar, cast
 
 from pydantic import BaseModel, GetJsonSchemaHandler, InstanceOf, ValidateAs
 from pydantic.json_schema import JsonSchemaValue
@@ -20,6 +20,8 @@ from .nodes import (
     Uniqueness,
 )
 from .references import (
+    Each,
+    JsonKind,
     LiteralValue,
     Narrowing,
     Number,
@@ -113,6 +115,7 @@ class RuleModel(Reference[Any]):
         shape: TypeShape,
         steps: tuple[Step, ...] = (),
         guards: tuple[Narrowing, ...] = (),
+        each: Each | None = None,
         scope: Scope | None = None,
     ) -> "RuleModel":
         symbolic = RuleModel
@@ -130,27 +133,51 @@ class RuleModel(Reference[Any]):
                     },
                 )
             symbolic = cls._model_types[model]
-        return symbolic(shape, steps, guards, scope)
+        return symbolic(shape, steps, guards, each, scope)
 
     def __getattr__(self, name: str) -> "RuleModel":
         if name.startswith("_"):
             raise AttributeError(name)
-        if name != self._shape.discriminator and not is_model(self._shape.concrete()):
+        if (
+            name != self._shape.discriminator
+            and not is_model(self._shape.concrete())
+            and self._shape.kinds != {JsonKind.ARRAY}
+        ):
             raise RuleDefinitionError(
                 "Attribute access requires a model; use indexing for containers"
             )
         return self[name]
 
+    def _gather(self, value: "RuleModel") -> "RuleModel":
+        each = Each(self, value)
+        return RuleModel._new(each.shape, each=each, scope=self._scope)
+
+    def _mapped(self, change: "Callable[[RuleModel], RuleModel]") -> "RuleModel":
+        assert self._each is not None
+        # Gathered values come from references made while authoring the rule.
+        each = replace(self._each, value=change(cast(RuleModel, self._each.value)))
+        return RuleModel._new(each.shape, each=each, scope=self._scope)
+
     @definition("Paths require string keys or nonnegative indexes")
     def __getitem__(self, key: PathKey) -> "RuleModel":
+        each = self._each
+        if each is not None and each.value._shape == each.item_shape:
+            return self._mapped(lambda value: value[key])
+        if isinstance(key, str) and self._shape.kinds == {JsonKind.ARRAY}:
+            item = RuleModel._new(self._shape.item(), scope=Scope())
+            return self._gather(item[key])
+        if each is not None:
+            raise RuleDefinitionError("Gathered values have no single item")
         shape, steps = Reference._child(self, key)
-        return RuleModel._new(shape, steps, self._guards, self._scope)
+        return RuleModel._new(shape, steps, self._guards, scope=self._scope)
 
     def when(self, target: object) -> "RuleModel":
+        if self._each is not None:
+            return self._mapped(lambda value: value.when(target))
         shape, targets = self._shape.select(target)
         guard = Narrowing(self, targets)
         guards = (*self._guards, guard)
-        return RuleModel._new(shape, self._steps, guards, self._scope)
+        return RuleModel._new(shape, self._steps, guards, scope=self._scope)
 
     def __bool__(self) -> bool:
         raise RuleDefinitionError("Compare a reference to construct a rule")

@@ -33,6 +33,7 @@ from .references import (
     Schema,
     SchemaScope,
     Scope,
+    Test,
     UnboundReference,
     bound,
     conjunction,
@@ -146,8 +147,10 @@ class AtomicNode[Left, Right, SchemaLeft, SchemaRight](Node):
             *conditions,
             *(operand._condition(handler, schema) for operand in self.operands),
         ])
-        left, right = self.values(handler, schema)
-        return {"if": condition, "then": self.constraint(left, right)}
+        return {"if": condition, "then": self.then(handler, schema)}
+
+    def then(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Schema:
+        return self.constraint(*self.values(handler, schema))
 
     def outside(self, handler: GetJsonSchemaHandler) -> bool | None:
         """Whether this holds, when it reads no value of the item being exported.
@@ -306,6 +309,33 @@ class Ordering(AtomicNode[Number, Number, Data, Number | Data]):
         return left.constrain({"type": "number", operator.keyword: value})
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class Same:
+    """A test that a gathered value is the subject, a value from outside its scope."""
+
+    subject: Operand[Primitive]
+    scope: Scope = field(default_factory=Scope)
+
+    def schema(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Schema:
+        subject = self.subject._data(handler, schema)
+        if isinstance(subject, Data):
+            return {"const": subject.relative_to(Data(()))}
+        return {"const": subject}
+
+    def passes(self, handler: GetJsonSchemaHandler, value: object) -> bool:
+        subject = self.subject
+        if isinstance(subject, LiteralValue):
+            return value == subject.value
+        # The subject is only known to the schema of its own scope, which decides.
+        level = subject._level()
+        assert level is not None
+        with enclosing(level) as outer:
+            check = subject._data(handler, outer).constrain({
+                "const": to_jsonable_python(value)
+            })
+        return holds(level, check)
+
+
 @dataclass(frozen=True, slots=True)
 class Membership(
     AtomicNode[Primitive, PrimitiveArray, Primitive | Data, LiteralCollection | Data]
@@ -336,6 +366,19 @@ class Membership(
         return self.subject._data(handler, schema), self.collection._data(
             handler, schema
         )
+
+    def then(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Schema:
+        collection = self.collection
+        if isinstance(collection, Reference) and collection._each is not None:
+            if collection._level() is not None:
+                raise RuleDefinitionError(
+                    "A value of an item can't be checked against values gathered"
+                    " from outside the item"
+                )
+            # One of the gathered values is the subject.
+            test: Test = Same(self.subject)
+            return collection._found(handler, schema, test, some=True)
+        return super().then(handler, schema)
 
     def constraint(
         self, left: Primitive | Data, right: LiteralCollection | Data

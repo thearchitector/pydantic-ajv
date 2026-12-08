@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "Entry": {
+      "properties": {
+        "entryId": {
+          "title": "Entryid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entryId"
+      ],
+      "title": "Entry",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "allOf": [
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "pick": true
+                },
+                "required": [
+                  "pick"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "entries": true
+                },
+                "required": [
+                  "entries"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "entries": {
+                "contains": {
+                  "allOf": [
+                    {
+                      "properties": {
+                        "entryId": true
+                      },
+                      "required": [
+                        "entryId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "entryId": {
+                          "const": {
+                            "$data": "3/pick"
+                          }
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "entries"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "pick": true
+                },
+                "required": [
+                  "pick"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "pick": {
+                "enum": [
+                  "home"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        }
+      ],
+      "title": "known"
+    }
+  ],
+  "properties": {
+    "entries": {
+      "default": [
+        {
+          "entryId": "home"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/Entry"
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "pick": {
+      "title": "Pick",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pick"
+  ],
+  "title": "Choice",
+  "type": "object"
+}

@@ -44,6 +44,9 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   the scope that holds it decides: when `limit` is present, `3/limit` reads it from
   three keys above each item's `size`, and when `limit` is omitted its default, 5,
   is the bound.
+- `gathered.json` checks a value against a property of the objects in an array:
+  `entries` must contain an entry whose `entryId` is `3/pick`, the value three keys
+  above it. When `entries` is omitted, its default entry's id is the only choice.
 - An array that must contain a value also has `minItems: 1`. Ajv 8.20 otherwise
   accepts an empty array where the rule applies to each item of an outer array and
   an earlier item had a match.

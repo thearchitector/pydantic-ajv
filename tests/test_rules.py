@@ -37,9 +37,9 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             lambda x: x.value.in_(x.untyped),
             "Array operations require a declared item type",
         ),
-        (lambda x: x.value.every(lambda v: v > 0), "every requires an array"),
-        (lambda x: x.optional.every(lambda v: v > 0), "every requires an array"),
-        (lambda x: x.pair.every(lambda v: v > 0), "every requires one item type"),
+        (lambda x: x.value.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
         (lambda x: x.values.every(lambda v: v), "every requires a function"),
     ],
     ids=[
@@ -433,6 +433,81 @@ def test_every_with_outside_values() -> None:
             {"cap": 0},
         ],
         [True, False, True, False, True],
+    )
+
+
+def test_gathered_values() -> None:
+    class Column(BaseModel):
+        id: str = "name"
+        kind: Literal["text", "user"] | None = "text"
+
+    class Table(BaseModel):
+        columns: list[Column] = [Column()]
+        column_ids: list[str] = []
+
+    class Section(BaseModel):
+        tables: list[Table] | None = None
+        pick: str = "name"
+
+    class Report(BaseModel):
+        tables: list[Table] = [Table(columns=[Column(id="default")])]
+        sections: list[Section] = []
+        sort_by: str | None = None
+        kind: str = "text"
+
+        @rule
+        @classmethod
+        def sort_column_exists(cls, x: RuleModel) -> Rule:
+            return x.sort_by.when(str).in_(x.tables.columns.id) | (x.sort_by == "id")
+
+        @rule
+        @classmethod
+        def kind_used(cls, x: RuleModel) -> Rule:
+            return x.tables.columns.kind.when(str).contains(x.kind)
+
+        @rule
+        @classmethod
+        def picks_exist(cls, x: RuleModel) -> Rule:
+            return x.sections.every(
+                lambda s: s.pick.in_(s.tables.when(list).column_ids)
+            )
+
+    assert_native(
+        Report,
+        [
+            {},
+            {"sort_by": "default"},
+            {"sort_by": "id"},
+            {"sort_by": "a", "tables": [{"columns": []}, {"columns": [{"id": "a"}]}]},
+            {"sort_by": "name", "tables": [{}]},
+            {"sort_by": "a"},
+            {"sort_by": "a", "tables": []},
+            {"sort_by": "name", "tables": [{"columns": [{"id": "a"}]}]},
+            {"kind": "user", "tables": [{"columns": [{"kind": "user"}]}]},
+            {"kind": "user"},
+            {"tables": [{"columns": [{"kind": None}]}]},
+            {"sections": [{"tables": [{}, {"column_ids": ["a", "name"]}]}]},
+            {"sections": [{"tables": None}]},
+            {"sections": [{"pick": "a", "tables": [{"column_ids": ["b"]}]}]},
+            {"sections": [{"tables": []}]},
+        ],
+        [
+            True,
+            True,
+            True,
+            True,
+            True,
+            False,
+            False,
+            False,
+            True,
+            False,
+            False,
+            True,
+            True,
+            False,
+            False,
+        ],
     )
 
 

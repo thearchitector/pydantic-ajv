@@ -2,19 +2,30 @@
 
 import json
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import reduce
 from operator import or_
 from types import MappingProxyType, UnionType
-from typing import Annotated, Any, Literal, TypeGuard, Union, cast, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    Protocol,
+    TypeGuard,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    Field,
     GetJsonSchemaHandler,
     InstanceOf,
     ValidateAs,
@@ -51,6 +62,7 @@ __all__ = [
     "ContainerStep",
     "Data",
     "Default",
+    "Each",
     "JsonKind",
     "LiteralCollection",
     "LiteralValue",
@@ -72,6 +84,7 @@ __all__ = [
     "SchemaScope",
     "Scope",
     "Step",
+    "Test",
     "TypeShape",
     "UnboundReference",
     "absent",
@@ -179,6 +192,12 @@ class TypeShape:
                     )
         return frozenset(kinds)
 
+    def declared(self) -> object:
+        """The annotation, with the discriminator it was declared with."""
+        if self.discriminator is None:
+            return self.annotation
+        return Annotated[self.annotation, Field(discriminator=self.discriminator)]
+
     def concrete(self) -> object:
         if len(self.alternatives) != 1:
             raise RuleDefinitionError("Union traversal requires narrowing with .when()")
@@ -238,7 +257,7 @@ class TypeShape:
         require_shape(
             self,
             frozenset({JsonKind.ARRAY}),
-            "every requires an array; narrow nullable arrays with .when()",
+            "Item rules and values require an array; narrow nullable arrays with .when()",
         )
         items = self.array_items()
         fixed = any(
@@ -247,7 +266,9 @@ class TypeShape:
             for alternative in self.alternatives
         )
         if fixed or len(items) != 1:
-            raise RuleDefinitionError("every requires one item type for every item")
+            raise RuleDefinitionError(
+                "Item rules and values require one item type for every item"
+            )
         return items[0]
 
 
@@ -450,6 +471,19 @@ def absent(paths: tuple[Path, ...]) -> Schema:
     return {"type": "object", "not": found[0] if len(found) == 1 else {"anyOf": found}}
 
 
+def disjunction(parts: list[Schema]) -> Schema:
+    filtered = [part for part in parts if part is not False]
+    return (
+        True
+        if True in filtered
+        else False
+        if not filtered
+        else filtered[0]
+        if len(filtered) == 1
+        else {"anyOf": filtered}
+    )
+
+
 def conjunction(parts: list[Schema]) -> Schema:
     filtered = [part for part in parts if part is not True]
     return (
@@ -572,11 +606,18 @@ def bound(scope: Scope | None, value: object) -> AbstractContextManager[None]:
 
 
 def entered(
-    scope: Scope | None, item: JsonSchemaValue, schema: JsonSchemaValue, path: Path
+    scope: Scope | None,
+    item: JsonSchemaValue,
+    schema: JsonSchemaValue,
+    path: Path,
+    below: int = 1,
 ) -> AbstractContextManager[None]:
-    """Export an item found one key below a path in the current scope's schema."""
+    """Export an item found one key below a path in the current scope's schema.
+
+    A value that is its own scope, not an item, is no key below its path.
+    """
     frames = FRAMES.get() or (Frame(None, schema, 0),)
-    depth = frames[-1].depth + len(path) + 1
+    depth = frames[-1].depth + len(path) + below
     return assigned(FRAMES, (*frames, Frame(scope, item, depth)))
 
 
@@ -732,6 +773,93 @@ class Narrowing:
         return alternatives[0] if len(alternatives) == 1 else {"anyOf": alternatives}
 
 
+class Test(Protocol):
+    """A check of one value, which is the root of its own scope."""
+
+    @property
+    def scope(self) -> Scope | None: ...
+
+    def schema(
+        self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
+    ) -> Schema: ...
+
+    def passes(self, handler: GetJsonSchemaHandler, value: object) -> bool:
+        """Whether a value known at export passes, such as one of a default."""
+        ...
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Each:
+    """A value of every array item that has one, flattening values that are arrays."""
+
+    collection: "Reference[Any]"
+    value: "Reference[Any]"
+
+    @property
+    def shape(self) -> TypeShape:
+        return TypeShape(list[self.item_shape.declared()])  # type: ignore[misc]
+
+    @property
+    def item_shape(self) -> TypeShape:
+        shape = self.value._shape
+        return shape.item() if shape.kinds == {JsonKind.ARRAY} else shape
+
+    def gather(self, items: Collection[Any]) -> list[Any]:
+        values: list[Any] = []
+        for item in items:
+            with bound(self.value._scope, item):
+                value = self.value._resolve(item)
+            if isinstance(value, PydanticUndefinedType):
+                continue
+            if self.value._shape.kinds == {JsonKind.ARRAY}:
+                values.extend(value)
+            else:
+                values.append(value)
+        return values
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Item:
+    """A test of an item: one, or every one, of the values gathered from it passes."""
+
+    each: Each
+    test: Test
+    some: bool
+
+    @property
+    def scope(self) -> Scope | None:
+        return self.each.value._scope
+
+    def schema(self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue) -> Schema:
+        value = self.each.value
+        condition = value._condition(handler, schema)
+        found = value._found(handler, schema, self.test, self.some)
+        # An item that omits the value holds its default, which either passes or not.
+        defaults = [
+            default.condition
+            for default in value._defaults(handler, schema)
+            if self.known(handler, default.value) is self.some
+        ]
+        if self.some:
+            return disjunction([conjunction([condition, found]), *defaults])
+        failing: list[Schema] = [{"if": default, "then": False} for default in defaults]
+        return conjunction([{"if": condition, "then": found}, *failing])
+
+    def passes(self, handler: GetJsonSchemaHandler, value: object) -> bool:
+        with bound(self.scope, value):
+            # The value reference reads each item as its root, whatever its type.
+            found = self.each.value._resolve(cast(BaseModel, value))
+        if isinstance(found, PydanticUndefinedType):
+            return not self.some
+        return self.known(handler, found)
+
+    def known(self, handler: GetJsonSchemaHandler, value: object) -> bool:
+        flattened = self.each.value._shape.kinds == {JsonKind.ARRAY}
+        values = cast(Collection[object], value) if flattened else [value]
+        quantifier = any if self.some else all
+        return quantifier(self.test.passes(handler, each) for each in values)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Reference[T]:
     """A reference already carrying its model fields, types, and local guards."""
@@ -739,6 +867,7 @@ class Reference[T]:
     _shape: TypeShape
     _steps: tuple[Step, ...] = ()
     _guards: tuple[Narrowing, ...] = ()
+    _each: Each | None = None
     _scope: Scope | None = None
 
     def __post_init__(self) -> None:
@@ -796,6 +925,14 @@ class Reference[T]:
         return shape, (*self._steps, step)
 
     def _resolve(self, instance: BaseModel) -> T | PydanticUndefinedType:
+        if self._each is not None:
+            items = self._each.collection._resolve(instance)
+            # Gathered values are a list, the shape such a reference declares.
+            return (
+                items
+                if isinstance(items, PydanticUndefinedType)
+                else cast(T, self._each.gather(items))
+            )
         instances = INSTANCES.get()
         if instances:
             if self._scope not in instances:
@@ -831,6 +968,8 @@ class Reference[T]:
         self, handler: GetJsonSchemaHandler, schema: JsonSchemaValue
     ) -> tuple[Data, list[Schema]]:
         """This reference's emitted location and the schemas there."""
+        if self._each is not None:
+            raise RuleDefinitionError("Gathered values have no single location")
         if self._level() is not None:
             raise RuleDefinitionError(OUTSIDE)
         keys = [(step, step.exported_key(handler)) for step in self._steps]
@@ -845,6 +984,8 @@ class Reference[T]:
         if level is not None:
             with enclosing(level) as outer:
                 return holds(level, self._condition(handler, outer))
+        if self._each is not None:
+            return self._each.collection._condition(handler, schema)
         return conjunction([
             self._data(handler, schema).present(),
             *(guard.dump(handler, schema) for guard in self._guards),
@@ -860,6 +1001,14 @@ class Reference[T]:
         """
         if self._level() is not None:
             return ()
+        if self._each is not None:
+            gathered: list[Default[T]] = []
+            for case in self._each.collection._defaults(handler, schema):
+                # A default gathered with an outer value isn't known until validation.
+                with suppress(UnboundReference):
+                    values = self._each.gather(case.value)
+                    gathered.append(Default(case.condition, cast(T, values)))
+            return tuple(gathered)
         path = self._data(handler, schema).path
         defaults: list[Default[T]] = []
         emitted = 0
@@ -905,6 +1054,32 @@ class Reference[T]:
             return None
         # As in _resolve, the default's type is dynamic but matches the declared shape.
         return Default(conjunction(conditions), cast(T, value))
+
+    def _found(
+        self,
+        handler: GetJsonSchemaHandler,
+        schema: JsonSchemaValue,
+        test: Test,
+        some: bool,
+    ) -> Schema:
+        """A schema in which one, or every one, of the values here passes a test.
+
+        The values are the ones this gathers, its items if it is an array, or
+        else itself. A caller checks that it is present.
+        """
+        if self._each is not None:
+            item = Item(self._each, test, some)
+            return self._each.collection._found(handler, schema, item, some)
+        data, nodes = self._located(handler, schema)
+        if self._shape.kinds != {JsonKind.ARRAY}:
+            with entered(test.scope, {}, schema, data.path, below=0):
+                return data.constrain(test.schema(handler, {}))
+        items = SchemaScope(handler, schema).items(nodes)
+        with entered(test.scope, items, schema, data.path):
+            item_schema = test.schema(handler, items)
+        if some:
+            return data.constrain(containing(item_schema))
+        return data.constrain({"type": "array", "items": item_schema})
 
 
 @dataclass(frozen=True, slots=True)

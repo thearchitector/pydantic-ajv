@@ -13,6 +13,7 @@ It supports:
 - combining rules with AND and OR at any depth
 - accessing nested models, dictionary keys, and array items
 - checking every item of an array
+- checking membership in a property of an array of objects
 - applying rules to selected types and discriminated union variants
 - requiring unique properties across a collection of objects
 - custom validation messages, rule IDs, and descriptions
@@ -61,6 +62,7 @@ In a rule method, `x` refers to the model's fields:
 | Numeric ordering | `<`, `<=`, `>`, `>=`   | `x.low <= x.high`                         |
 | Fixed membership | `.in_(list_or_tuple)`  | `x.status.in_(["draft", "published"])`    |
 | Field membership | `.in_(field)`          | `x.primary_tag.in_(x.tags)`               |
+| Object property  | `.in_(array.field)`    | `x.owner_id.in_(x.users.id)`              |
 | Array contains   | `.contains(value)`     | `x.tags.contains("python")`               |
 | AND              | `&`                    | `(x.low >= 0) & (x.low <= x.high)`        |
 | OR               | `\|`                   | `(x.status == "draft") \| (x.score > 0)`  |
@@ -270,6 +272,47 @@ class Limits(BaseModel):
 
 A value from outside is only compared: `x.ranges.every()` can't be called inside
 the function.
+
+## Check against values in an array of objects
+
+An array of models gathers a field of its items as one list, for `.in_()` and
+`.contains()`. Nested arrays flatten, items without a value are left out, and
+`.when()` narrows the value of each item:
+
+```python
+from pydantic import BaseModel
+from pydantic_ajv import Rule, RuleModel, rule
+
+
+class Column(BaseModel):
+    id: str
+
+
+class Table(BaseModel):
+    columns: list[Column]
+
+
+class Report(BaseModel):
+    tables: list[Table]
+    sort_by: str
+
+    @rule(error="sort_by must name a column")
+    @classmethod
+    def sort_column_exists(cls, x: RuleModel) -> Rule:
+        return x.sort_by.in_(x.tables.columns.id)
+
+
+Report(tables=[Table(columns=[Column(id="name")])], sort_by="name")
+```
+
+Use brackets for fields whose names collide with helpers, such as
+`x.tables["contains"]`.
+
+The schema searches the array for the one value: here, `tables` must contain a
+table whose `columns` contain a column whose `id` is `sort_by`. It can't do the
+reverse, so the value can't be an item of another array. Inside `.every()`,
+`item.in_(x.tables.columns.id)` fails at export, while values gathered from the item
+itself work.
 
 ## Require unique object properties
 

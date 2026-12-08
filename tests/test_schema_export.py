@@ -258,6 +258,80 @@ def test_outside_values_only_compare(
         Outer.model_json_schema()
 
 
+def test_gathered_values() -> None:
+    class Entry(BaseModel):
+        id: str = Field(alias="entryId")
+
+    class Choice(BaseModel):
+        entries: list[Entry] = [Entry(entryId="home")]
+        pick: str
+
+        @rule
+        @classmethod
+        def known(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.id)
+
+    assert Choice.model_json_schema() == reference("gathered.json")
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        (lambda x: x.entries.id.every(lambda i: i != ""), "no single location"),
+        (lambda x: x.entries.details.unique_by("id"), "no single location"),
+        (
+            lambda x: x.picks.every(lambda pick: pick.in_(x.entries.id)),
+            "gathered from outside the item",
+        ),
+    ],
+    ids=["every", "unique_by", "item_in_outside_values"],
+)
+def test_gathered_values_only_hold_a_value(
+    expression: Callable[[RuleModel], Rule], message: str
+) -> None:
+    class Detail(BaseModel):
+        id: str
+
+    class Entry(BaseModel):
+        id: str
+        details: list[Detail]
+
+    class Gathered(BaseModel):
+        entries: list[Entry]
+        picks: list[str]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    assert Gathered(entries=[], picks=[])
+    with pytest.raises(RuleDefinitionError, match=message):
+        Gathered.model_json_schema()
+
+
+def test_gathered_default_is_compared_where_the_subject_is() -> None:
+    class Entry(BaseModel):
+        id: str = "home"
+
+    class Choice(BaseModel):
+        entries: list[Entry]
+        pick: str
+
+        @rule
+        @classmethod
+        def known(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.id)
+
+    known = Choice.model_json_schema()["allOf"][0]
+    # An entry that omits id holds "home", which only the root can compare with pick.
+    assert known["if"] == {"type": "object", "properties": {"pick": {"const": "home"}}}
+    omitted = {"type": "object", "not": {"required": ["id"]}}
+    contains = known["then"]["then"]["properties"]["entries"]["contains"]
+    assert contains["anyOf"][1] == omitted
+    assert "anyOf" not in known["else"]["then"]["properties"]["entries"]["contains"]
+
+
 def test_no_data_export() -> None:
     class Positive(BaseModel):
         low: int
