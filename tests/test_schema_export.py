@@ -498,6 +498,32 @@ def test_no_data_export() -> None:
             model.model_json_schema(schema_generator=NoDataJsonSchema)
 
 
+def test_no_data_export_tells_a_field_named_data_from_a_reference() -> None:
+    class Named(BaseModel):
+        value: int = Field(alias="$data")
+        limit: int = 10
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.value > 0
+
+    class Compared(Named):
+        @rule
+        @classmethod
+        def limited(cls, x: RuleModel) -> Rule:
+            return x.value < x.limit
+
+    # The property is named $data; nothing reads a value through a reference.
+    schema = Named.model_json_schema(schema_generator=NoDataJsonSchema)
+    assert schema == Named.model_json_schema()
+    assert schema["allOf"][0]["then"]["properties"] == {
+        "$data": {"type": "number", "exclusiveMinimum": 0}
+    }
+    with pytest.raises(RuleDefinitionError, match=r"'limited' compares fields"):
+        Compared.model_json_schema(schema_generator=NoDataJsonSchema)
+
+
 def test_unique_properties_with_aliases() -> None:
     class Item(BaseModel):
         id: str = Field(alias="itemId")

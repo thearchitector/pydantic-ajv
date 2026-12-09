@@ -71,8 +71,15 @@ class NoDataJsonSchema(GenerateJsonSchema):
 
 
 def references_data(schema: object) -> bool:
+    """Whether a schema reads a value through a ``$data`` reference.
+
+    A reference is a pointer, which is a string. A property named ``$data`` holds a
+    schema instead.
+    """
     if isinstance(schema, dict):
-        return "$data" in schema or any(map(references_data, schema.values()))
+        return isinstance(schema.get("$data"), str) or any(
+            map(references_data, schema.values())
+        )
     return isinstance(schema, list) and any(map(references_data, schema))
 
 
