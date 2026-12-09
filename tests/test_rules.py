@@ -47,6 +47,8 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             "Membership subjects must be JSON primitives",
         ),
         (lambda x: x.value.in_(x.values.keys()), "keys requires a typed dictionary"),
+        (lambda x: x.value.in_(x.numbered.keys()), "keys requires string keys"),
+        (lambda x: x.value.in_(x.mixed.keys()), "keys requires string keys"),
         (lambda x: x.value.disjoint([1]), "disjoint requires two arrays"),
         (lambda x: x.values.disjoint(x.value), "disjoint requires two arrays"),
     ],
@@ -64,6 +66,8 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "gathered_index",
         "gathered_subject",
         "keys_of_array",
+        "numeric_keys",
+        "mixed_keys",
         "disjoint_subject",
         "disjoint_other",
     ],
@@ -77,6 +81,8 @@ def test_invalid_operand_shapes(
             value: int
             values: list[int]
             nested: list[list[int]]
+            numbered: dict[int, str]
+            mixed: dict[str | int, str]
             untyped: list
             optional: list[int] | None
             pair: tuple[int, int]

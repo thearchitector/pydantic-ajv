@@ -313,7 +313,8 @@ Filter the items first with `.where()` and a function like `.every()`'s, such as
 on a missing or unselected value passes, so it keeps the item.
 
 `.keys()` gathers a dictionary's keys, such as
-`x.default_locale.in_(x.title.when(dict).keys())`.
+`x.default_locale.in_(x.title.when(dict).keys())`. The keys must be strings, as JSON
+property names are.
 
 `.disjoint()` requires that two arrays share no value, such as
 `x.key_ids.disjoint(x.tables.column_ids)`. One of the two can be gathered: the schema

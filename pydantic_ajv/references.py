@@ -260,7 +260,13 @@ class TypeShape:
             raise RuleDefinitionError(
                 "keys requires a typed dictionary; narrow unions with .when()"
             )
-        return TypeShape(get_args(annotation)[0])
+        keys = TypeShape(get_args(annotation)[0])
+        # A JSON property name is a string, which never equals the number 1.
+        if keys.kinds != {JsonKind.STRING}:
+            raise RuleDefinitionError(
+                "keys requires string keys, as JSON property names are strings"
+            )
+        return keys
 
     def item(self) -> "TypeShape":
         """The one item type of an array whose items all share it."""
