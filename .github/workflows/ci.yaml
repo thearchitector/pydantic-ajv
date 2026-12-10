@@ -9,11 +9,17 @@ concurrency:
 jobs:
     test:
         runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                python-version: ["3.13", "3.14"]
+        env:
+            UV_PYTHON: ${{ matrix.python-version }}
         steps:
             - uses: actions/checkout@v7
             - uses: actions/setup-python@v7
               with:
-                  python-version-file: pyproject.toml
+                  python-version: ${{ matrix.python-version }}
             - uses: astral-sh/setup-uv@v10.0.1
               with:
                   enable-cache: true
