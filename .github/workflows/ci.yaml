@@ -7,7 +7,8 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    test:
+    versions:
+        name: test (${{ matrix.python-version }})
         runs-on: ubuntu-latest
         strategy:
             fail-fast: false
@@ -34,3 +35,12 @@ jobs:
 
             - name: Test
               run: uv run pytest
+
+    # The ruleset on main requires a check named "test"; matrix jobs report under their own names.
+    test:
+        needs: versions
+        if: always()
+        runs-on: ubuntu-latest
+        steps:
+            - name: Require every version to pass
+              run: test "${{ needs.versions.result }}" = success
