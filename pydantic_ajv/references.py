@@ -171,7 +171,7 @@ class TypeShape:
             raise RuleDefinitionError("Union traversal requires narrowing with .when()")
         return self.annotation
 
-    def select(self, target: object) -> tuple[TypeShape, tuple[type, ...]]:
+    def select(self, target: object) -> "tuple[TypeShape, tuple[type, ...]]":
         targets = TypeShape(target).alternatives
         if not targets:
             raise RuleDefinitionError(
@@ -206,7 +206,7 @@ class TypeShape:
         annotation = reduce(or_, selected)
         return TypeShape(annotation, self.discriminator), tuple(checked)
 
-    def array_items(self) -> tuple[TypeShape, ...]:
+    def array_items(self) -> "tuple[TypeShape, ...]":
         require_shape(
             self, frozenset({JsonKind.ARRAY}), "Membership requires an array operand"
         )
@@ -448,7 +448,7 @@ class Data:
     def present(self) -> Schema:
         return at(self.path, True, required=True)
 
-    def relative_to(self, subject: Data) -> JsonSchemaValue:
+    def relative_to(self, subject: "Data") -> JsonSchemaValue:
         pointer = "/".join(
             str(key).replace("~", "~0").replace("/", "~1") for key in self.path
         )
@@ -508,7 +508,7 @@ class Default[T]:
 class Narrowing:
     """An explicit local guard attached before its predicate is constructed."""
 
-    reference: Reference[object]
+    reference: "Reference[object]"
     targets: tuple[type, ...]
 
     def __post_init__(self) -> None:
@@ -708,7 +708,7 @@ class Projection:
         object.__setattr__(self, "key", projection_metadata(self.step))
 
     @classmethod
-    def for_collection(cls, collection: Reference[object], key: str) -> Projection:
+    def for_collection(cls, collection: Reference[object], key: str) -> "Projection":
         items = collection._shape.array_items()
         if len(items) != 1:
             raise RuleDefinitionError(

@@ -59,11 +59,11 @@ class Declaration:
 class ModelNamespace(Protocol):
     """Writable integration attributes on a model class, not a model instance."""
 
-    __pydantic_ajv_state__: ModelState
-    __pydantic_on_complete__: classmethod[BaseModel, [], None]
-    __get_pydantic_json_schema__: classmethod[
-        BaseModel, [CoreSchema, GetJsonSchemaHandler], JsonSchemaValue
-    ]
+    __pydantic_ajv_state__: "ModelState"
+    __pydantic_on_complete__: "classmethod[BaseModel, [], None]"
+    __get_pydantic_json_schema__: (
+        "classmethod[BaseModel, [CoreSchema, GetJsonSchemaHandler], JsonSchemaValue]"
+    )
 
 
 @dataclass
@@ -72,7 +72,7 @@ class ModelState:
     rules: dict[str, Rule] | None = None
 
     @classmethod
-    def of(cls, model: type[BaseModel]) -> ModelState:
+    def of(cls, model: type[BaseModel]) -> "ModelState":
         # Subclasses construct their own references for inherited declarations.
         namespace = cast(ModelNamespace, model)
         if "__pydantic_ajv_state__" not in model.__dict__:
@@ -112,11 +112,11 @@ class ModelState:
         self.installed = True
         # Descriptor introspection erases signatures; these are Pydantic's hook contracts.
         previous_complete = cast(
-            classmethod[BaseModel, [], None],
+            "classmethod[BaseModel, [], None]",
             getattr_static(owner, "__pydantic_on_complete__"),
         ).__func__
         previous_schema = cast(
-            classmethod[BaseModel, [CoreSchema, GetJsonSchemaHandler], JsonSchemaValue],
+            "classmethod[BaseModel, [CoreSchema, GetJsonSchemaHandler], JsonSchemaValue]",
             getattr_static(owner, "__get_pydantic_json_schema__"),
         ).__func__
 

@@ -220,7 +220,7 @@ def test_nested_model_in_unruled_parent() -> None:
 def test_recursive_model() -> None:
     class Node(BaseModel):
         value: int
-        child: Node | None = None
+        child: "Node | None" = None
 
         @rule
         @classmethod
@@ -489,7 +489,7 @@ def test_produced_validated_and_nested_defaults() -> None:
 def test_validated_defaults_in_recursive_models() -> None:
     class Node(BaseModel):
         value: int = Field(default="2", validate_default=True)
-        child: Node | None = None
+        child: "Node | None" = None
 
         @field_validator("value")
         @classmethod

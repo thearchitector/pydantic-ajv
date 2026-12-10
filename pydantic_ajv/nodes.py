@@ -58,7 +58,7 @@ class OrderingOperator(StrEnum):
         return operation(left, right)
 
     @property
-    def reverse(self) -> OrderingOperator:
+    def reverse(self) -> "OrderingOperator":
         return {self.LT: self.GT, self.LE: self.GE, self.GT: self.LT, self.GE: self.LE}[
             self
         ]

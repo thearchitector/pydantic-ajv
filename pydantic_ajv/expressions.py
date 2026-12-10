@@ -68,10 +68,10 @@ class Rule:
             "Rules have no Python truth value; use & or |, and split chained comparisons"
         )
 
-    def __and__(self, other: Rule) -> Rule:
+    def __and__(self, other: "Rule") -> "Rule":
         return Rule(Logical(LogicalOperator.AND, self.node, other.node))
 
-    def __or__(self, other: Rule) -> Rule:
+    def __or__(self, other: "Rule") -> "Rule":
         return Rule(Logical(LogicalOperator.OR, self.node, other.node))
 
 
@@ -82,8 +82,8 @@ class ModelAttribute:
     name: str
 
     def __get__(
-        self, instance: RuleModel | None, owner: type[RuleModel]
-    ) -> RuleModel | ModelAttribute:
+        self, instance: "RuleModel | None", owner: "type[RuleModel]"
+    ) -> "RuleModel | ModelAttribute":
         return self if instance is None else instance[self.name]
 
 
@@ -95,10 +95,10 @@ class RuleModel(Reference[Any]):
     """
 
     __slots__ = ()
-    _model_types: ClassVar[dict[type[BaseModel], type[RuleModel]]] = {}
+    _model_types: ClassVar[dict[type[BaseModel], "type[RuleModel]"]] = {}
 
     @classmethod
-    def for_model(cls, model: type[BaseModel]) -> RuleModel:
+    def for_model(cls, model: type[BaseModel]) -> "RuleModel":
         return cls._new(TypeShape(model))
 
     @classmethod
@@ -107,7 +107,7 @@ class RuleModel(Reference[Any]):
         shape: TypeShape,
         steps: tuple[Step, ...] = (),
         guards: tuple[Narrowing, ...] = (),
-    ) -> RuleModel:
+    ) -> "RuleModel":
         symbolic = RuleModel
         if is_model(shape.annotation):
             model = shape.annotation
@@ -125,7 +125,7 @@ class RuleModel(Reference[Any]):
             symbolic = cls._model_types[model]
         return symbolic(shape, steps, guards)
 
-    def __getattr__(self, name: str) -> RuleModel:
+    def __getattr__(self, name: str) -> "RuleModel":
         if name.startswith("_"):
             raise AttributeError(name)
         if not is_model(self._shape.concrete()):
@@ -135,11 +135,11 @@ class RuleModel(Reference[Any]):
         return self[name]
 
     @definition("Paths require string keys or nonnegative indexes")
-    def __getitem__(self, key: PathKey) -> RuleModel:
+    def __getitem__(self, key: PathKey) -> "RuleModel":
         shape, steps = Reference._child(self, key)
         return RuleModel._new(shape, steps, self._guards)
 
-    def when(self, target: object) -> RuleModel:
+    def when(self, target: object) -> "RuleModel":
         shape, targets = self._shape.select(target)
         guard = Narrowing(self, targets)
         return RuleModel._new(shape, self._steps, (*self._guards, guard))
@@ -151,9 +151,7 @@ class RuleModel(Reference[Any]):
     def _equality(
         self,
         operator: EqualityOperator,
-        other: Annotated[
-            object, ValidateAs(InstanceOf[RuleModel] | JsonLiteral, lambda value: value)
-        ],
+        other: "Annotated[object, ValidateAs(InstanceOf[RuleModel] | JsonLiteral, lambda value: value)]",
     ) -> Rule:
         return Rule(Equality(operator, self, _operand(other)))
 
@@ -161,7 +159,7 @@ class RuleModel(Reference[Any]):
         "Numeric comparisons require numeric operands; narrow unions with .when()"
     )
     def _ordering(
-        self, operator: OrderingOperator, other: InstanceOf[RuleModel] | JsonNumber
+        self, operator: OrderingOperator, other: "InstanceOf[RuleModel] | JsonNumber"
     ) -> Rule:
         return Rule(Ordering(operator, self, _operand(other)))
 
@@ -171,21 +169,21 @@ class RuleModel(Reference[Any]):
     def __ne__(self, other: object) -> Rule:  # type: ignore[override]
         return self._equality(EqualityOperator.NE, other)
 
-    def __lt__(self, other: RuleModel | Number) -> Rule:
+    def __lt__(self, other: "RuleModel | Number") -> Rule:
         return self._ordering(OrderingOperator.LT, other)
 
-    def __le__(self, other: RuleModel | Number) -> Rule:
+    def __le__(self, other: "RuleModel | Number") -> Rule:
         return self._ordering(OrderingOperator.LE, other)
 
-    def __gt__(self, other: RuleModel | Number) -> Rule:
+    def __gt__(self, other: "RuleModel | Number") -> Rule:
         return self._ordering(OrderingOperator.GT, other)
 
-    def __ge__(self, other: RuleModel | Number) -> Rule:
+    def __ge__(self, other: "RuleModel | Number") -> Rule:
         return self._ordering(OrderingOperator.GE, other)
 
     @definition("Membership requires an array of primitive elements")
     def in_[T: Primitive](
-        self, collection: InstanceOf[RuleModel] | JsonCollection[T]
+        self, collection: "InstanceOf[RuleModel] | JsonCollection[T]"
     ) -> Rule:
         operand = (
             collection
