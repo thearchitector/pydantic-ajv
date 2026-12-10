@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "Range": {
+      "properties": {
+        "high": {
+          "default": 10,
+          "title": "High",
+          "type": "integer"
+        },
+        "low": {
+          "title": "Low",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "low"
+      ],
+      "title": "Range",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ranges": true
+            },
+            "required": [
+              "ranges"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "ranges": {
+                "items": {
+                  "allOf": [
+                    {
+                      "if": {
+                        "allOf": [
+                          {
+                            "properties": {
+                              "low": true
+                            },
+                            "required": [
+                              "low"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "properties": {
+                              "high": true
+                            },
+                            "required": [
+                              "high"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "low": {
+                            "exclusiveMaximum": {
+                              "$data": "1/high"
+                            },
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    {
+                      "if": {
+                        "allOf": [
+                          {
+                            "not": {
+                              "required": [
+                                "high"
+                              ]
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "properties": {
+                              "low": true
+                            },
+                            "required": [
+                              "low"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "low": {
+                            "exclusiveMaximum": 10,
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "ranges"
+              ]
+            },
+            "type": "object"
+          },
+          "then": false
+        }
+      ],
+      "title": "ordered"
+    }
+  ],
+  "properties": {
+    "ranges": {
+      "default": [
+        {
+          "high": 10,
+          "low": 11
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/Range"
+      },
+      "title": "Ranges",
+      "type": "array"
+    }
+  },
+  "title": "Ranges",
+  "type": "object"
+}

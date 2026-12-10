@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "Group": {
+      "properties": {
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "size"
+      ],
+      "title": "Group",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "else": {
+        "if": {
+          "not": {
+            "required": [
+              "limit"
+            ]
+          },
+          "type": "object"
+        },
+        "then": {
+          "if": {
+            "properties": {
+              "groups": true
+            },
+            "required": [
+              "groups"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "groups": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "size": true
+                    },
+                    "required": [
+                      "size"
+                    ],
+                    "type": "object"
+                  },
+                  "then": {
+                    "properties": {
+                      "size": {
+                        "maximum": 5,
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "limit": true
+        },
+        "required": [
+          "limit"
+        ],
+        "type": "object"
+      },
+      "then": {
+        "if": {
+          "properties": {
+            "groups": true
+          },
+          "required": [
+            "groups"
+          ],
+          "type": "object"
+        },
+        "then": {
+          "properties": {
+            "groups": {
+              "items": {
+                "if": {
+                  "properties": {
+                    "size": true
+                  },
+                  "required": [
+                    "size"
+                  ],
+                  "type": "object"
+                },
+                "then": {
+                  "properties": {
+                    "size": {
+                      "maximum": {
+                        "$data": "3/limit"
+                      },
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "within"
+    }
+  ],
+  "properties": {
+    "groups": {
+      "items": {
+        "$ref": "#/$defs/Group"
+      },
+      "title": "Groups",
+      "type": "array"
+    },
+    "limit": {
+      "default": 5,
+      "title": "Limit",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "groups"
+  ],
+  "title": "Groups",
+  "type": "object"
+}

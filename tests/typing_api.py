@@ -56,6 +56,7 @@ def authoring_inputs(
         & x.value.in_((1, "one", None))
         & x.value.in_(x.values)
         & (x.value.when(int | float) > 0)
+        & x.values.every(lambda value: value != 0)
     )
 
 

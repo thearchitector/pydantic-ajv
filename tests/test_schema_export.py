@@ -19,7 +19,7 @@ from pydantic import (
 )
 from pydantic.json_schema import JsonSchemaValue
 
-from pydantic_ajv import Rule, RuleModel, rule
+from pydantic_ajv import NoDataJsonSchema, Rule, RuleDefinitionError, RuleModel, rule
 
 
 def reference(filename: str, case: str | None = None) -> JsonSchemaValue:
@@ -189,6 +189,339 @@ def test_fixed_array_indexes() -> None:
             return x.root[0] < x.root[1]
 
     assert Increasing.model_json_schema() == reference("array_indexes.json")
+
+
+def test_every_item() -> None:
+    class Range(BaseModel):
+        low: int
+        high: int = 10
+
+    class Ranges(BaseModel):
+        ranges: list[Range] = [Range(low=11)]
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.ranges.every(lambda r: r.low < r.high)
+
+    assert Ranges.model_json_schema() == reference("every.json")
+
+
+def test_outside_values() -> None:
+    class Group(BaseModel):
+        size: int
+
+    class Groups(BaseModel):
+        limit: int = 5
+        groups: list[Group]
+
+        @rule
+        @classmethod
+        def within(cls, x: RuleModel) -> Rule:
+            return x.groups.every(lambda g: g.size <= x.limit)
+
+    assert Groups.model_json_schema() == reference("outside.json")
+
+
+def escaped_item(x: RuleModel) -> Rule:
+    items: list[RuleModel] = []
+    x.groups.every(lambda g: items.append(g) or g.size > 0)
+    return items[0].size > 0
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        (
+            lambda x: x.groups.every(lambda g: x.groups.every(lambda h: h.size > 0)),
+            "can only be compared with a value of the item",
+        ),
+        (escaped_item, "inside the function it was passed to"),
+    ],
+    ids=["every", "escaped_item"],
+)
+def test_outside_values_only_compare(
+    expression: Callable[[RuleModel], Rule], message: str
+) -> None:
+    class Group(BaseModel):
+        size: int = 1
+
+    class Outer(BaseModel):
+        groups: list[Group]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    with pytest.raises(RuleDefinitionError, match=message):
+        Outer.model_json_schema()
+
+
+def test_gathered_values() -> None:
+    class Entry(BaseModel):
+        id: str = Field(alias="entryId")
+
+    class Choice(BaseModel):
+        entries: list[Entry] = [Entry(entryId="home")]
+        pick: str
+
+        @rule
+        @classmethod
+        def known(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.id)
+
+    assert Choice.model_json_schema() == reference("gathered.json")
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        (lambda x: x.entries.id.every(lambda i: i != ""), "no single location"),
+        (lambda x: x.entries.details.unique_by("id"), "no single location"),
+        (
+            lambda x: x.picks.every(lambda pick: pick.in_(x.entries.id)),
+            "gathered from outside the item",
+        ),
+    ],
+    ids=["every", "unique_by", "item_in_outside_values"],
+)
+def test_gathered_values_only_hold_a_value(
+    expression: Callable[[RuleModel], Rule], message: str
+) -> None:
+    class Detail(BaseModel):
+        id: str
+
+    class Entry(BaseModel):
+        id: str
+        details: list[Detail]
+
+    class Gathered(BaseModel):
+        entries: list[Entry]
+        picks: list[str]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    assert Gathered(entries=[], picks=[])
+    with pytest.raises(RuleDefinitionError, match=message):
+        Gathered.model_json_schema()
+
+
+def test_gathered_default_is_compared_where_the_subject_is() -> None:
+    class Entry(BaseModel):
+        id: str = "home"
+
+    class Choice(BaseModel):
+        entries: list[Entry]
+        pick: str
+
+        @rule
+        @classmethod
+        def known(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.id)
+
+    known = Choice.model_json_schema()["allOf"][0]
+    # An entry that omits id holds "home", which only the root can compare with pick.
+    assert known["if"] == {"type": "object", "properties": {"pick": {"const": "home"}}}
+    omitted = {"type": "object", "not": {"required": ["id"]}}
+    contains = known["then"]["then"]["properties"]["entries"]["contains"]
+    assert contains["anyOf"][1] == omitted
+    assert "anyOf" not in known["else"]["then"]["properties"]["entries"]["contains"]
+
+
+def test_filtered_values_and_keys() -> None:
+    class Entry(BaseModel):
+        id: str
+        kind: str
+        labels: dict[str, str]
+
+    class Choice(BaseModel):
+        entries: list[Entry]
+        pick: str
+        kind: str
+
+        @rule
+        @classmethod
+        def filtered(cls, x: RuleModel) -> Rule:
+            return x.pick.in_(x.entries.where(lambda e: e.kind == "a").id)
+
+        @rule
+        @classmethod
+        def labelled(cls, x: RuleModel) -> Rule:
+            return x.entries.every(lambda e: x.pick.in_(e.labels.keys()))
+
+    filtered, labelled = Choice.model_json_schema()["allOf"]
+    # An entry counts when the filter holds for it and its id is the pick.
+    assert filtered["then"]["properties"]["entries"]["contains"]["allOf"] == [
+        {
+            "if": present("kind"),
+            "then": {"type": "object", "properties": {"kind": {"const": "a"}}},
+        },
+        {
+            "allOf": [
+                present("id"),
+                {
+                    "type": "object",
+                    "properties": {"id": {"const": {"$data": "3/pick"}}},
+                },
+            ]
+        },
+    ]
+    # No keyword finds a key, so the schema says that not every key differs.
+    item = labelled["then"]["then"]["properties"]["entries"]["items"]
+    assert item["then"]["properties"]["labels"] == {
+        "type": "object",
+        "not": {"propertyNames": {"not": {"const": {"$data": "4/pick"}}}},
+    }
+
+
+def test_defaults_filtered_by_outside_values_are_skipped() -> None:
+    class Group(BaseModel):
+        name: str
+        kind: str = "a"
+
+    class Outer(BaseModel):
+        kind: str = "a"
+        groups: list[Group] = [Group(name="b")]
+
+        @rule
+        @classmethod
+        def filtered(cls, x: RuleModel) -> Rule:
+            named = x.groups.where(lambda g: g.kind == x.kind)
+            return named.name.contains("a")
+
+    # Omitting groups leaves the rule unchecked: its default depends on the kind.
+    assert "allOf" not in Outer.model_json_schema()["allOf"][0]
+    with pytest.raises(ValueError, match="filtered"):
+        Outer()
+
+
+def test_disjoint_arrays() -> None:
+    class Table(BaseModel):
+        column_ids: list[str]
+
+    class Report(BaseModel):
+        tables: list[Table]
+        key_ids: list[str]
+
+        @rule
+        @classmethod
+        def apart(cls, x: RuleModel) -> Rule:
+            return x.tables.column_ids.disjoint(x.key_ids)
+
+        @rule
+        @classmethod
+        def reversed_(cls, x: RuleModel) -> Rule:
+            return x.key_ids.disjoint(x.tables.column_ids)
+
+        @rule
+        @classmethod
+        def literal(cls, x: RuleModel) -> Rule:
+            return x.key_ids.disjoint(["id", "id"]) & x.key_ids.disjoint([])
+
+    apart, reversed_, literal = Report.model_json_schema()["allOf"]
+    # Every column id of every table is checked against the key ids it can read.
+    tables = apart["then"]["properties"]["tables"]
+    column_ids = tables["items"]["then"]["properties"]["column_ids"]
+    assert column_ids == {
+        "type": "array",
+        "items": {"not": {"enum": {"$data": "4/key_ids"}}},
+    }
+    # The gathered side is the one checked, whichever side it was written on.
+    assert reversed_["then"] == apart["then"]
+    listed, empty = literal["allOf"]
+    assert listed["then"]["properties"]["key_ids"] == {
+        "type": "array",
+        "items": {"not": {"enum": ["id"]}},
+    }
+    # Nothing is shared with an empty list.
+    assert empty["then"]["properties"]["key_ids"] == {"type": "array", "items": True}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        lambda x: x.tables.column_ids.disjoint(x.others.column_ids),
+        lambda x: x.tables.every(lambda t: t.column_ids.disjoint(x.others.column_ids)),
+    ],
+    ids=["both_gathered", "gathered_outside"],
+)
+def test_disjoint_gathers_one_array(expression: Callable[[RuleModel], Rule]) -> None:
+    class Table(BaseModel):
+        column_ids: list[str]
+
+    class Report(BaseModel):
+        tables: list[Table]
+        others: list[Table]
+        key_ids: list[str]
+
+        @rule
+        @classmethod
+        def check(cls, x: RuleModel) -> Rule:
+            return expression(x)
+
+    assert Report(tables=[], others=[], key_ids=[])
+    with pytest.raises(RuleDefinitionError, match="disjoint can gather the values"):
+        Report.model_json_schema()
+
+
+def test_no_data_export() -> None:
+    class Positive(BaseModel):
+        low: int
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.low > 0
+
+    class Ordered(BaseModel):
+        low: int
+        high: int
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.low < x.high
+
+    class Parent(BaseModel):
+        child: Ordered
+
+    assert (
+        Positive.model_json_schema(schema_generator=NoDataJsonSchema)
+        == Positive.model_json_schema()
+    )
+    for model in (Ordered, Parent):
+        with pytest.raises(RuleDefinitionError, match=r"'ordered' compares fields"):
+            model.model_json_schema(schema_generator=NoDataJsonSchema)
+
+
+def test_no_data_export_tells_a_field_named_data_from_a_reference() -> None:
+    class Named(BaseModel):
+        value: int = Field(alias="$data")
+        limit: int = 10
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.value > 0
+
+    class Compared(Named):
+        @rule
+        @classmethod
+        def limited(cls, x: RuleModel) -> Rule:
+            return x.value < x.limit
+
+    # The property is named $data; nothing reads a value through a reference.
+    schema = Named.model_json_schema(schema_generator=NoDataJsonSchema)
+    assert schema == Named.model_json_schema()
+    assert schema["allOf"][0]["then"]["properties"] == {
+        "$data": {"type": "number", "exclusiveMinimum": 0}
+    }
+    with pytest.raises(RuleDefinitionError, match=r"'limited' compares fields"):
+        Compared.model_json_schema(schema_generator=NoDataJsonSchema)
 
 
 def test_unique_properties_with_aliases() -> None:
@@ -646,7 +979,9 @@ def test_default_collections() -> None:
             "if": {"allOf": [omitted("primary"), present("tags")]},
             "then": {
                 "type": "object",
-                "properties": {"tags": {"type": "array", "contains": {"const": "y"}}},
+                "properties": {
+                    "tags": {"type": "array", "minItems": 1, "contains": {"const": "y"}}
+                },
             },
         },
         {"if": {"allOf": [omitted("primary"), omitted("tags")]}, "then": False},

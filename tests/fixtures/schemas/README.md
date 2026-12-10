@@ -35,6 +35,21 @@ and [`errorMessage`](https://ajv.js.org/packages/ajv-errors.html) extensions.
   when `kind` is `number`. A number child that omits `value` holds the default
   -1, so that case always fails. The text branch stays unaffected, and the
   original discriminator mapping remains an annotation.
+- `every.json` applies an item rule under `items`, where each item is the root
+  of its own predicates: `1/high` is the same item's `high`, and an item that
+  omits `high` is checked with its default, 10. The default `ranges` holds an
+  item with `low` 11, so omitting `ranges` always fails.
+- `outside.json` compares each item with a value outside it. An item's schema can
+  read that value with `$data` but can't check that it is there, so the schema of
+  the scope that holds it decides: when `limit` is present, `3/limit` reads it from
+  three keys above each item's `size`, and when `limit` is omitted its default, 5,
+  is the bound.
+- `gathered.json` checks a value against a property of the objects in an array:
+  `entries` must contain an entry whose `entryId` is `3/pick`, the value three keys
+  above it. When `entries` is omitted, its default entry's id is the only choice.
+- An array that must contain a value also has `minItems: 1`. Ajv 8.20 otherwise
+  accepts an empty array where the rule applies to each item of an outer array and
+  an earlier item had a match.
 - Independent rules remain separate required checks, never alternative branches.
 - Annotations are explicit output contracts, including cleaned documentation,
   omitted error messages, empty overrides, and literal escaped interpolation text.

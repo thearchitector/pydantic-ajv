@@ -37,6 +37,20 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
             lambda x: x.value.in_(x.untyped),
             "Array operations require a declared item type",
         ),
+        (lambda x: x.value.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.optional.every(lambda v: v > 0), "require an array"),
+        (lambda x: x.pair.every(lambda v: v > 0), "require one item type"),
+        (lambda x: x.values.every(lambda v: v), "every and where require a function"),
+        (lambda x: x.nested.where(lambda v: v.contains(1))[0] > 0, "no single item"),
+        (
+            lambda x: x.values.where(lambda v: v > 0).in_([1]),
+            "Membership subjects must be JSON primitives",
+        ),
+        (lambda x: x.value.in_(x.values.keys()), "keys requires a typed dictionary"),
+        (lambda x: x.value.in_(x.numbered.keys()), "keys requires string keys"),
+        (lambda x: x.value.in_(x.mixed.keys()), "keys requires string keys"),
+        (lambda x: x.value.disjoint([1]), "disjoint requires two arrays"),
+        (lambda x: x.values.disjoint(x.value), "disjoint requires two arrays"),
     ],
     ids=[
         "array_subject",
@@ -45,6 +59,17 @@ from pydantic_ajv import Rule, RuleDefinitionError, RuleModel, rule
         "nested_literal",
         "nested_reference",
         "untyped_reference",
+        "every_scalar",
+        "every_nullable",
+        "every_fixed_tuple",
+        "every_non_rule",
+        "gathered_index",
+        "gathered_subject",
+        "keys_of_array",
+        "numeric_keys",
+        "mixed_keys",
+        "disjoint_subject",
+        "disjoint_other",
     ],
 )
 def test_invalid_operand_shapes(
@@ -56,7 +81,11 @@ def test_invalid_operand_shapes(
             value: int
             values: list[int]
             nested: list[list[int]]
+            numbered: dict[int, str]
+            mixed: dict[str | int, str]
             untyped: list
+            optional: list[int] | None
+            pair: tuple[int, int]
 
             @rule
             @classmethod
@@ -278,6 +307,446 @@ def test_unique_by_union_tag() -> None:
     )
     then = rule_annotations(Items, "kinds")["then"]
     assert then["properties"]["items"]["uniqueItemProperties"] == ["itemKind"]
+
+
+def test_union_tag() -> None:
+    class Number(BaseModel):
+        kind: Literal["integer", "float"] = Field(alias="itemKind")
+
+    class Text(BaseModel):
+        kind: Literal["text"] = Field(alias="itemKind")
+
+    class Holder(BaseModel):
+        item: Annotated[Number | Text, Field(discriminator="kind")]
+        optional: Annotated[Number | Text | None, Field(discriminator="kind")] = None
+
+        @rule
+        @classmethod
+        def not_float(cls, x: RuleModel) -> Rule:
+            return x.item.kind != "float"
+
+        @rule
+        @classmethod
+        def optional_text(cls, x: RuleModel) -> Rule:
+            with pytest.raises(RuleDefinitionError, match="requires narrowing"):
+                _ = x.optional.kind
+            return x.optional.when(Number | Text).kind == "text"
+
+    number, text = {"itemKind": "float"}, {"itemKind": "text"}
+    assert_native(
+        Holder,
+        [
+            {"item": text},
+            {"item": {"itemKind": "integer"}},
+            {"item": number},
+            {"item": text, "optional": text},
+            {"item": text, "optional": number},
+            {"item": text, "optional": None},
+        ],
+        [True, True, False, True, False, True],
+    )
+    then = rule_annotations(Holder, "not_float")["then"]
+    tag = then["properties"]["item"]["properties"]["itemKind"]
+    assert tag == {"not": {"const": "float"}}
+
+
+def test_every() -> None:
+    class Range(BaseModel):
+        low: int
+        high: int = 10
+
+    class Ranges(BaseModel):
+        ranges: list[Range] = []
+        tags: list[str] | None = None
+        counts: list[int] = [0]
+
+        @rule
+        @classmethod
+        def ordered(cls, x: RuleModel) -> Rule:
+            return x.ranges.every(lambda r: r.low < r.high)
+
+        @rule
+        @classmethod
+        def named(cls, x: RuleModel) -> Rule:
+            return x.tags.when(list).every(lambda tag: tag != "")
+
+        @rule
+        @classmethod
+        def positive(cls, x: RuleModel) -> Rule:
+            return x.counts.every(lambda count: count > 0)
+
+    assert_native(
+        Ranges,
+        [
+            {"counts": [1], "ranges": [{"low": 1, "high": 2}, {"low": 3}]},
+            {"counts": [1], "ranges": [{"low": 1, "high": 2}, {"low": 3, "high": 3}]},
+            {"counts": [1], "ranges": [{"low": 11}]},
+            {"counts": [1], "tags": ["a", ""]},
+            {"counts": [1], "tags": None},
+            {"counts": []},
+            {},
+        ],
+        [True, False, False, False, True, True, False],
+    )
+    then = rule_annotations(Ranges, "named")["then"]
+    assert then["properties"]["tags"]["items"]["then"] == {"not": {"const": ""}}
+
+
+def test_every_with_outside_values() -> None:
+    class Group(BaseModel):
+        name: str = "main"
+        size: int = 1
+        sizes: list[int] = []
+
+    class Level(BaseModel):
+        names: list[str] = ["main"]
+        limit: int | None = 5
+        groups: list[Group] = []
+
+        @rule
+        @classmethod
+        def named(cls, x: RuleModel) -> Rule:
+            return x.groups.every(lambda g: g.name.in_(x.names))
+
+        @rule
+        @classmethod
+        def sized(cls, x: RuleModel) -> Rule:
+            limit = x.limit.when(int)
+            return x.groups.every(
+                lambda g: (limit >= g.size) & g.sizes.every(lambda s: s != limit)
+            )
+
+    class Levels(BaseModel):
+        levels: list[Level] = []
+        cap: int = 3
+
+        @rule
+        @classmethod
+        def capped(cls, x: RuleModel) -> Rule:
+            return x.levels.every(
+                lambda level: level.groups.every(lambda g: g.size <= x.cap)
+            ) & x.levels.every(lambda level: x.cap > 0)
+
+    assert_native(
+        Level,
+        [
+            {"groups": [{}]},
+            {"groups": [{"name": "a"}], "names": ["a"]},
+            {"groups": [{"name": "a"}]},
+            {"groups": [{}], "names": []},
+            {"groups": [{"size": 5, "sizes": [4]}]},
+            {"groups": [{"size": 6}]},
+            {"groups": [{"sizes": [5]}]},
+            {"groups": [{"size": 6, "sizes": [5]}], "limit": None},
+            {"groups": [{"size": 7, "sizes": [5]}], "limit": 7},
+        ],
+        [True, True, False, False, True, False, False, True, True],
+    )
+    assert_native(
+        Levels,
+        [
+            {"levels": [{"groups": [{"size": 3}]}]},
+            {"levels": [{"groups": [{"size": 4}]}]},
+            {"levels": [{"groups": [{"size": 4}]}], "cap": 4},
+            {"levels": [{}], "cap": 0},
+            {"cap": 0},
+        ],
+        [True, False, True, False, True],
+    )
+
+
+def test_gathered_values() -> None:
+    class Column(BaseModel):
+        id: str = "name"
+        kind: Literal["text", "user"] | None = "text"
+
+    class Table(BaseModel):
+        columns: list[Column] = [Column()]
+        column_ids: list[str] = []
+
+    class Section(BaseModel):
+        tables: list[Table] | None = None
+        pick: str = "name"
+
+    class Report(BaseModel):
+        tables: list[Table] = [Table(columns=[Column(id="default")])]
+        sections: list[Section] = []
+        sort_by: str | None = None
+        kind: str = "text"
+
+        @rule
+        @classmethod
+        def sort_column_exists(cls, x: RuleModel) -> Rule:
+            return x.sort_by.when(str).in_(x.tables.columns.id) | (x.sort_by == "id")
+
+        @rule
+        @classmethod
+        def kind_used(cls, x: RuleModel) -> Rule:
+            return x.tables.columns.kind.when(str).contains(x.kind)
+
+        @rule
+        @classmethod
+        def picks_exist(cls, x: RuleModel) -> Rule:
+            return x.sections.every(
+                lambda s: s.pick.in_(s.tables.when(list).column_ids)
+            )
+
+    assert_native(
+        Report,
+        [
+            {},
+            {"sort_by": "default"},
+            {"sort_by": "id"},
+            {"sort_by": "a", "tables": [{"columns": []}, {"columns": [{"id": "a"}]}]},
+            {"sort_by": "name", "tables": [{}]},
+            {"sort_by": "a"},
+            {"sort_by": "a", "tables": []},
+            {"sort_by": "name", "tables": [{"columns": [{"id": "a"}]}]},
+            {"kind": "user", "tables": [{"columns": [{"kind": "user"}]}]},
+            {"kind": "user"},
+            {"tables": [{"columns": [{"kind": None}]}]},
+            {"sections": [{"tables": [{}, {"column_ids": ["a", "name"]}]}]},
+            {"sections": [{"tables": None}]},
+            {"sections": [{"pick": "a", "tables": [{"column_ids": ["b"]}]}]},
+            {"sections": [{"tables": []}]},
+        ],
+        [
+            True,
+            True,
+            True,
+            True,
+            True,
+            False,
+            False,
+            False,
+            True,
+            False,
+            False,
+            True,
+            True,
+            False,
+            False,
+        ],
+    )
+
+
+def test_filtered_values_and_keys() -> None:
+    class Field(BaseModel):
+        id: str = "name"
+        kind: Literal["text", "user"] = "text"
+        multi: bool = False
+        labels: dict[str, str] | str = "plain"
+
+    class Form(BaseModel):
+        fields: list[Field] = [Field(id="owner", kind="user")]
+        owner: str | None = None
+        single: str | None = None
+        locale: str = "en"
+        titles: dict[str, str] = {"en": "Form"}
+
+        @rule
+        @classmethod
+        def owner_is_user(cls, x: RuleModel) -> Rule:
+            users = x.fields.where(lambda f: f.kind == "user")
+            return x.owner.when(str).in_(users.id)
+
+        @rule
+        @classmethod
+        def single_is_single(cls, x: RuleModel) -> Rule:
+            singles = x.fields.where(lambda f: (f.multi == False) & (f.id != "none"))
+            return singles.id.contains(x.single.when(str))
+
+        @rule
+        @classmethod
+        def localized(cls, x: RuleModel) -> Rule:
+            return x.locale.in_(x.titles.keys()) & x.fields.every(
+                lambda f: x.locale.in_(f.labels.when(dict).keys())
+            )
+
+    assert_native(
+        Form,
+        [
+            {},
+            {"owner": "owner"},
+            {"owner": "a", "fields": [{"id": "a", "kind": "user"}]},
+            {"owner": "a", "fields": [{"id": "a"}]},
+            {"owner": "name", "fields": [{}]},
+            {"single": "name", "fields": [{"multi": True}, {}]},
+            {"single": "a", "fields": [{"id": "a", "multi": True}]},
+            {"single": "none", "fields": [{"id": "none"}]},
+            {"locale": "fr"},
+            {"locale": "fr", "titles": {"fr": "Formulaire", "en": "Form"}},
+            {"fields": [{"labels": {"en": "Name"}}, {}]},
+            {"fields": [{"labels": {"fr": "Nom"}}]},
+            {"fields": [{"labels": {}}]},
+        ],
+        [
+            True,
+            True,
+            True,
+            False,
+            False,
+            True,
+            False,
+            False,
+            False,
+            True,
+            True,
+            False,
+            False,
+        ],
+    )
+
+
+def test_disjoint_arrays() -> None:
+    class Table(BaseModel):
+        column_ids: list[str] = ["name"]
+
+    class Content(BaseModel):
+        type: Literal["field", "table"]
+        id: str = "x"
+
+    class Page(BaseModel):
+        contents: list[Content] = []
+        banned: list[str] = []
+
+    class Report(BaseModel):
+        pages: list[Page] = []
+        tables: list[Table] = []
+        key_ids: list[str] = ["key"]
+        reserved: list[str] | None = None
+
+        @rule
+        @classmethod
+        def keys_not_in_tables(cls, x: RuleModel) -> Rule:
+            return x.key_ids.disjoint(x.tables.column_ids) & x.key_ids.disjoint(["id"])
+
+        @rule
+        @classmethod
+        def fields_not_keys(cls, x: RuleModel) -> Rule:
+            contents = x.pages.contents.where(lambda c: c.type == "field")
+            return contents.id.disjoint(x.key_ids)
+
+        @rule
+        @classmethod
+        def pages_allowed(cls, x: RuleModel) -> Rule:
+            return x.reserved.when(list).disjoint(x.key_ids) & x.pages.every(
+                lambda p: (
+                    p.banned.disjoint(x.key_ids) & p.contents.id.disjoint(p.banned)
+                )
+            )
+
+    field = {"type": "field", "id": "a"}
+    assert_native(
+        Report,
+        [
+            {},
+            {"tables": [{}]},
+            {"key_ids": ["a"], "tables": [{"column_ids": ["b"]}]},
+            {"key_ids": ["b", "a"], "tables": [{"column_ids": ["a"]}]},
+            {"key_ids": ["name"], "tables": [{}, {"column_ids": []}]},
+            {"key_ids": ["id"]},
+            {"pages": [{"contents": [field]}]},
+            {"pages": [{"contents": [{"type": "table", "id": "key"}]}]},
+            {"pages": [{}, {"contents": [field]}], "key_ids": ["b", "a"]},
+            {"pages": [{"contents": [{"type": "field"}]}], "key_ids": ["x"]},
+            {"reserved": ["r"]},
+            {"reserved": None},
+            {"reserved": ["a", "key"]},
+            {"pages": [{"banned": ["z"], "contents": [field]}]},
+            {"pages": [{"banned": ["key"]}]},
+            {"pages": [{"banned": ["a"], "contents": [{"type": "table", "id": "a"}]}]},
+        ],
+        [
+            True,
+            True,
+            True,
+            False,
+            False,
+            False,
+            True,
+            True,
+            False,
+            False,
+            True,
+            True,
+            False,
+            True,
+            False,
+            False,
+        ],
+    )
+
+
+def test_null_objects_and_arrays() -> None:
+    class Lookup(BaseModel):
+        options: list[str]
+
+    class Categorical(BaseModel):
+        lookup: Lookup | None = None
+        preset: str | None = None
+        colors: list[str] | None = None
+
+        @rule
+        @classmethod
+        def one_source(cls, x: RuleModel) -> Rule:
+            either = (x.lookup != None) | (x.preset != None)
+            return either & ((x.lookup == None) | (x.preset == None))
+
+        @rule
+        @classmethod
+        def colors_need_lookup(cls, x: RuleModel) -> Rule:
+            return (x.colors == None) | (x.lookup != None)
+
+    assert_native(
+        Categorical,
+        [
+            {"lookup": {"options": ["a"]}},
+            {"preset": "states"},
+            {},
+            {"lookup": {"options": []}, "preset": "states"},
+            {"preset": "states", "colors": ["red"]},
+        ],
+        [True, True, False, False, False],
+    )
+    needs_lookup = rule_annotations(Categorical, "colors_need_lookup")["anyOf"][1]
+    then = needs_lookup["allOf"][0]["then"]
+    assert then["properties"]["lookup"] == {"not": {"const": None}}
+
+
+def test_contains() -> None:
+    class Listing(BaseModel):
+        columns: list[str] = ["status"]
+        tags: list[str | None]
+        primary: str | None = None
+
+        @rule
+        @classmethod
+        def has_status(cls, x: RuleModel) -> Rule:
+            return x.columns.contains("status")
+
+        @rule
+        @classmethod
+        def tagged(cls, x: RuleModel) -> Rule:
+            return x.tags.contains(None) | x.tags.contains(x.primary)
+
+    assert_native(
+        Listing,
+        [
+            {"tags": [None]},
+            {"tags": ["a"], "primary": "a"},
+            {"tags": ["a"]},
+            {"tags": [None], "columns": ["id"]},
+        ],
+        [True, True, False, False],
+    )
+    then = rule_annotations(Listing, "has_status")["then"]
+    # minItems keeps Ajv from accepting an empty array after another had a match.
+    assert then["properties"]["columns"] == {
+        "type": "array",
+        "minItems": 1,
+        "contains": {"const": "status"},
+    }
 
 
 def test_root_model() -> None:
