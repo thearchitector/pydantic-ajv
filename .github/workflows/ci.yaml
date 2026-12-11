@@ -7,13 +7,20 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    test:
+    versions:
+        name: test (${{ matrix.python-version }})
         runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                python-version: ["3.13", "3.14"]
+        env:
+            UV_PYTHON: ${{ matrix.python-version }}
         steps:
             - uses: actions/checkout@v7
             - uses: actions/setup-python@v7
               with:
-                  python-version-file: pyproject.toml
+                  python-version: ${{ matrix.python-version }}
             - uses: astral-sh/setup-uv@v10.0.1
               with:
                   enable-cache: true
@@ -28,3 +35,12 @@ jobs:
 
             - name: Test
               run: uv run pytest
+
+    # The ruleset on main requires a check named "test"; matrix jobs report under their own names.
+    test:
+        needs: versions
+        if: always()
+        runs-on: ubuntu-latest
+        steps:
+            - name: Require every version to pass
+              run: test "${{ needs.versions.result }}" = success

@@ -85,7 +85,7 @@ def test_membership_preserves_types_precision_and_snapshot(as_tuple: bool) -> No
     source = [9007199254740993, True, 1.5, None, "1"]
     choices = tuple(source) if as_tuple else source
 
-    class Value(RootModel[int | float | bool | str | None]):
+    class Value(RootModel[int | float | str | bool | None]):
         @rule
         @classmethod
         def check(cls, x: RuleModel) -> Rule:

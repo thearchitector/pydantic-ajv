@@ -130,7 +130,7 @@ def test_nested_and_recursive() -> None:
     assert exc.value.errors()[0]["loc"] == ("child",)
 
     class Node(Ordered):
-        child: Node | None = None
+        child: "Node | None" = None
 
     assert_native(Node, [{"child": {}}, {"child": {"high": 0}}], [True, False])
 
@@ -426,7 +426,7 @@ def test_cooperative_hooks_and_validator_order() -> None:
             return x.value > 0
 
         @model_validator(mode="after")
-        def record(self) -> Hooked:
+        def record(self) -> "Hooked":
             events.append("after")
             return self
 
@@ -563,7 +563,7 @@ def test_assignment_and_bypass() -> None:
 
 def test_initial_forward_completion() -> None:
     class Deferred(BaseModel):
-        child: Later
+        child: "Later"
         limit: int
 
         @rule

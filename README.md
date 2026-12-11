@@ -17,7 +17,7 @@ It supports:
 - custom validation messages, rule IDs, and descriptions
 - Pydantic aliases, defaults, inherited rules, and `RootModel`
 
-Requires Python 3.14+ and Pydantic `>=2.12,<3`.
+Requires Python 3.13+ and Pydantic `>=2.12,<3`.
 
 ## Quick start
 
